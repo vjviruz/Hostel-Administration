@@ -1,0 +1,85 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
+All colors MUST be HSL.
+*/
+
+@layer base {
+  :root {
+    /* Vibrant Light Theme Colors */
+    --background: 210 20% 98%;
+    --foreground: 220 25% 15%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 25% 15%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 25% 15%;
+
+    /* Deep Navy Blue - Professional & Trustworthy */
+    --primary: 220 60% 45%;
+    --primary-foreground: 0 0% 100%;
+    --primary-light: 220 60% 55%;
+    --primary-dark: 220 70% 35%;
+
+    /* Vibrant Teal - Fresh & Energetic */
+    --secondary: 175 70% 45%;
+    --secondary-foreground: 0 0% 100%;
+    --secondary-light: 175 70% 55%;
+
+    /* Warm Coral - Welcoming */
+    --accent: 15 85% 60%;
+    --accent-foreground: 0 0% 100%;
+    --accent-light: 15 85% 70%;
+
+    /* Success Green */
+    --success: 145 65% 45%;
+    --success-foreground: 0 0% 100%;
+
+    /* Warning Orange */
+    --warning: 35 95% 55%;
+    --warning-foreground: 0 0% 100%;
+
+    --muted: 210 20% 94%;
+    --muted-foreground: 220 15% 40%;
+
+    --destructive: 0 85% 55%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 15% 88%;
+    --input: 220 15% 92%;
+    --ring: 220 60% 45%;
+
+    --radius: 0.75rem;
+
+    /* Gradients */
+    --gradient-primary: linear-gradient(135deg, hsl(220 60% 45%), hsl(220 70% 35%));
+    --gradient-secondary: linear-gradient(135deg, hsl(175 70% 45%), hsl(175 70% 55%));
+    --gradient-accent: linear-gradient(135deg, hsl(15 85% 60%), hsl(15 85% 70%));
+    --gradient-hero: linear-gradient(135deg, hsl(220 60% 45%) 0%, hsl(175 70% 45%) 100%);
+    --gradient-card: linear-gradient(145deg, hsl(0 0% 100%) 0%, hsl(210 20% 98%) 100%);
+
+    /* Shadows */
+    --shadow-sm: 0 2px 8px hsl(220 25% 15% / 0.08);
+    --shadow-md: 0 4px 16px hsl(220 25% 15% / 0.12);
+    --shadow-lg: 0 8px 32px hsl(220 25% 15% / 0.16);
+    --shadow-card: 0 4px 20px hsl(220 60% 45% / 0.1);
+    --shadow-glow: 0 0 40px hsl(175 70% 45% / 0.3);
+
+    /* Animations */
+    --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    --transition-bounce: all 0.4s cubic-bezier(0.68, -0.55, 0.265, 1.55);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+}

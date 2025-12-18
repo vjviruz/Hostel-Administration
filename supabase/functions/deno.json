@@ -1,0 +1,12 @@
+{
+    "imports": {
+        "std/": "https://deno.land/std@0.168.0/",
+        "smtp": "https://deno.land/x/smtp@v0.7.0/mod.ts"
+    },
+    "compilerOptions": {
+        "strict": true,
+        "lib": [
+            "deno.window"
+        ]
+    }
+}

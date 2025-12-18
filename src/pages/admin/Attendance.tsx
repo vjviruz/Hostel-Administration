@@ -1,0 +1,404 @@
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { supabase } from "@/integrations/supabase/client";
+import { Layout } from "@/components/Layout";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useToast } from "@/hooks/use-toast";
+import { format } from "date-fns";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Download } from "lucide-react";
+import * as XLSX from "xlsx";
+
+const Attendance = () => {
+  const navigate = useNavigate();
+  const { toast } = useToast();
+  const [loading, setLoading] = useState(false);
+  const [rooms, setRooms] = useState<any[]>([]);
+  const [selectedRoom, setSelectedRoom] = useState<string>("");
+  const [students, setStudents] = useState<any[]>([]);
+  const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [attendance, setAttendance] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    checkAuth();
+    fetchRooms();
+  }, []);
+
+  useEffect(() => {
+    if (selectedRoom) {
+      fetchStudentsByRoom();
+    }
+  }, [selectedRoom, selectedDate]);
+
+  const checkAuth = async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    
+    if (!session) {
+      navigate("/auth");
+      return;
+    }
+
+    const { data: roleData } = await supabase
+      .from("user_roles")
+      .select("role")
+      .eq("user_id", session.user.id)
+      .single();
+
+    if (!roleData || (roleData.role !== "admin" && roleData.role !== "warden")) {
+      navigate("/dashboard");
+    }
+  };
+
+  const fetchRooms = async () => {
+    try {
+      const { data, error } = await supabase
+        .from("rooms")
+        .select("*")
+        .order("room_number");
+
+      if (error) throw error;
+      setRooms(data || []);
+    } catch (error) {
+      console.error("Error fetching rooms:", error);
+    }
+  };
+
+  const fetchStudentsByRoom = async () => {
+    try {
+      const { data, error } = await supabase
+        .from("students")
+        .select("*")
+        .eq("room_id", selectedRoom)
+        .order("full_name");
+
+      if (error) throw error;
+      setStudents(data || []);
+
+      // Fetch existing attendance for selected date and room
+      const { data: attendanceData } = await supabase
+        .from("attendance")
+        .select("*")
+        .eq("date", selectedDate)
+        .in("student_id", data?.map(s => s.id) || []);
+
+      const attendanceMap: Record<string, string> = {};
+      attendanceData?.forEach((record) => {
+        attendanceMap[record.student_id] = record.status;
+      });
+      setAttendance(attendanceMap);
+    } catch (error) {
+      console.error("Error fetching students:", error);
+    }
+  };
+
+  const toggleAttendance = (studentId: string, status: string) => {
+    setAttendance((prev) => ({
+      ...prev,
+      [studentId]: prev[studentId] === status ? "" : status,
+    }));
+  };
+
+  const calculateAttendancePercentage = async () => {
+    // Get total students count (excluding admin and warden)
+    const { data: studentRoles } = await supabase
+      .from("user_roles")
+      .select("user_id")
+      .eq("role", "student");
+
+    const totalStudents = studentRoles?.length || 0;
+    
+    const present = Object.values(attendance).filter(status => status === "present").length;
+    
+    return totalStudents > 0
+      ? Math.round((present / totalStudents) * 100)
+      : 0;
+  };
+
+  const handleSave = async () => {
+    if (!selectedRoom) {
+      toast({
+        title: "Error",
+        description: "Please select a room first",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+
+      // Delete existing attendance for this date and these students
+      await supabase
+        .from("attendance")
+        .delete()
+        .eq("date", selectedDate)
+        .in("student_id", students.map(s => s.id));
+
+      // Insert new attendance records
+      const records = Object.entries(attendance).map(([studentId, status]) => ({
+        student_id: studentId,
+        date: selectedDate,
+        status,
+        marked_by: user.id,
+      }));
+
+      const { error } = await supabase.from("attendance").insert(records);
+
+      if (error) throw error;
+
+      const percentage = await calculateAttendancePercentage();
+
+      toast({
+        title: "Success",
+        description: `Attendance marked for Room ${rooms.find(r => r.id === selectedRoom)?.room_number}. ${percentage}% present.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.message,
+        variant: "destructive",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExportToExcel = async () => {
+    if (!selectedRoom) {
+      toast({
+        title: "Error",
+        description: "Please select a room first",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    try {
+      // Get current user's role and hostel
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+
+      const { data: roleData } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", session.user.id)
+        .single();
+
+      let wardenHostelId: string | null = null;
+      if (roleData?.role === "warden") {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("hostel_id")
+          .eq("id", session.user.id)
+          .single();
+        wardenHostelId = profile?.hostel_id || null;
+      }
+
+      // Get students for the selected room, filtered by hostel for wardens
+      let studentsQuery = supabase
+        .from("students")
+        .select("id")
+        .eq("room_id", selectedRoom);
+
+      if (roleData?.role === "warden" && wardenHostelId) {
+        studentsQuery = studentsQuery.eq("hostel_id", wardenHostelId);
+      }
+
+      const { data: studentsInRoom } = await studentsQuery;
+      const studentIds = studentsInRoom?.map(s => s.id) || [];
+
+      if (studentIds.length === 0) {
+        toast({
+          title: "No Data",
+          description: "No students found in this room",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      // Fetch all attendance records for the selected date and room
+      const { data: attendanceRecords, error } = await supabase
+        .from("attendance")
+        .select(`
+          *,
+          students (full_name, reg_no, department)
+        `)
+        .eq("date", selectedDate)
+        .in("student_id", studentIds)
+        .order("student_id");
+
+      if (error) throw error;
+
+      // Prepare data for Excel
+      const excelData = attendanceRecords?.map((record: any) => ({
+        "Registration No": record.students.reg_no,
+        "Student Name": record.students.full_name,
+        "Department": record.students.department,
+        "Date": format(new Date(record.date), "dd/MM/yyyy"),
+        "Status": record.status.charAt(0).toUpperCase() + record.status.slice(1),
+        "Marked At": format(new Date(record.marked_at), "dd/MM/yyyy HH:mm"),
+      })) || [];
+
+      if (excelData.length === 0) {
+        toast({
+          title: "No Data",
+          description: "No attendance records found for export",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      // Create workbook and worksheet
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(excelData);
+
+      // Set column widths
+      ws['!cols'] = [
+        { wch: 15 },
+        { wch: 25 },
+        { wch: 20 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 18 },
+      ];
+
+      XLSX.utils.book_append_sheet(wb, ws, "Attendance");
+
+      // Generate filename
+      const roomData = rooms.find(r => r.id === selectedRoom);
+      const fileName = `Attendance_Room${roomData?.room_number}_${format(new Date(selectedDate), "dd-MM-yyyy")}.xlsx`;
+
+      // Download file
+      XLSX.writeFile(wb, fileName);
+
+      toast({
+        title: "Success",
+        description: "Attendance exported successfully",
+      });
+    } catch (error: any) {
+      console.error("Error exporting attendance:", error);
+      toast({
+        title: "Error",
+        description: error.message || "Failed to export attendance",
+        variant: "destructive",
+      });
+    }
+  };
+
+  return (
+    <Layout>
+      <div className="container mx-auto px-4 py-8">
+        <h1 className="text-3xl font-bold mb-8">Attendance Management</h1>
+
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle>Mark Attendance</CardTitle>
+                <CardDescription>Mark daily attendance room by room</CardDescription>
+              </div>
+              {selectedRoom && students.length > 0 && (
+                <Button
+                  onClick={handleExportToExcel}
+                  variant="outline"
+                  className="gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  Export to Excel
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-4">
+              <div>
+                <Label htmlFor="date">Date</Label>
+                <Input
+                  id="date"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="room">Select Room</Label>
+                <Select value={selectedRoom} onValueChange={setSelectedRoom}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select a room" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {rooms.map((room) => (
+                      <SelectItem key={room.id} value={room.id}>
+                        Room {room.room_number} - Floor {room.floor} ({room.occupied_count}/{room.capacity})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {!selectedRoom ? (
+                <p className="text-muted-foreground text-center py-8">
+                  Please select a room to mark attendance
+                </p>
+              ) : students.length === 0 ? (
+                <p className="text-muted-foreground text-center py-8">
+                  No students assigned to this room
+                </p>
+              ) : (
+                <div className="border rounded-lg divide-y max-h-96 overflow-y-auto">
+                  {students.map((student) => (
+                    <div key={student.id} className="p-4 flex items-center justify-between">
+                      <div>
+                        <p className="font-medium">{student.full_name}</p>
+                        <p className="text-sm text-muted-foreground">{student.reg_no}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          variant={attendance[student.id] === "present" ? "default" : "outline"}
+                          onClick={() => toggleAttendance(student.id, "present")}
+                        >
+                          Present
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={attendance[student.id] === "absent" ? "destructive" : "outline"}
+                          onClick={() => toggleAttendance(student.id, "absent")}
+                        >
+                          Absent
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={attendance[student.id] === "leave" ? "secondary" : "outline"}
+                          onClick={() => toggleAttendance(student.id, "leave")}
+                        >
+                          Leave
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <Button 
+                onClick={handleSave} 
+                disabled={loading || !selectedRoom || students.length === 0} 
+                className="w-full"
+              >
+                {loading ? "Saving..." : "Save Attendance"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </Layout>
+  );
+};
+
+export default Attendance;
