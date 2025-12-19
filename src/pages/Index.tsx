@@ -35,52 +35,6 @@ const Index = () => {
   useEffect(() => {
     checkAuth();
     fetchStats();
-
-    // Set up real-time updates for metrics
-    const roomsChannel = supabase
-      .channel('rooms-changes')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'rooms'
-        },
-        () => fetchStats()
-      )
-      .subscribe();
-
-    const announcementsChannel = supabase
-      .channel('announcements-changes')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'announcements'
-        },
-        () => fetchStats()
-      )
-      .subscribe();
-
-    const leavesChannel = supabase
-      .channel('leaves-changes')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'leaves'
-        },
-        () => fetchStats()
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(roomsChannel);
-      supabase.removeChannel(announcementsChannel);
-      supabase.removeChannel(leavesChannel);
-    };
   }, []);
 
   const checkAuth = async () => {
@@ -94,40 +48,23 @@ const Index = () => {
   };
 
   const fetchStats = async () => {
-    const { count: roomCount } = await supabase
-      .from("rooms")
-      .select("*", { count: "exact", head: true });
+    try {
+      const { data, error } = await supabase.functions.invoke('get-public-stats');
 
-    const { data: rooms } = await supabase
-      .from("rooms")
-      .select("occupied_count, capacity");
+      if (error) {
+        console.error('Error fetching public stats:', error);
+        return;
+      }
 
-    let totalCapacity = 0;
-    let totalOccupied = 0;
-
-    rooms?.forEach((room) => {
-      totalCapacity += room.capacity;
-      totalOccupied += room.occupied_count;
-    });
-
-    const occupancyRate = totalCapacity > 0 ? Math.round((totalOccupied / totalCapacity) * 100) : 0;
-
-    const { count: noticeCount } = await supabase
-      .from("announcements")
-      .select("*", { count: "exact", head: true })
-      .or("expires_at.is.null,expires_at.gt.now()");
-
-    const { count: leaveCount } = await supabase
-      .from("leaves")
-      .select("*", { count: "exact", head: true })
-      .eq("status", "pending");
-
-    setStats({
-      totalRooms: roomCount || 0,
-      occupancy: occupancyRate,
-      activeNotices: noticeCount || 0,
-      leaveRequests: leaveCount || 0,
-    });
+      setStats({
+        totalRooms: data.totalRooms || 0,
+        occupancy: data.occupancy || 0,
+        activeNotices: data.activeNotices || 0,
+        leaveRequests: data.leaveRequests || 0,
+      });
+    } catch (err) {
+      console.error('Failed to fetch stats:', err);
+    }
   };
 
   const facilities = [

@@ -90,7 +90,7 @@ DROP FUNCTION IF EXISTS is_admin(uuid) CASCADE;
 DROP FUNCTION IF EXISTS is_warden(uuid) CASCADE;
 DROP FUNCTION IF EXISTS get_user_hostel(uuid) CASCADE;
 
--- Function to check if user is admin
+-- Function to check if user is admin admin functio to chec if user  
 CREATE OR REPLACE FUNCTION is_admin(check_user_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -105,7 +105,7 @@ AS $$
   );
 $$;
 
--- Function to check if user is warden
+-- Function to check if user is warden 
 CREATE OR REPLACE FUNCTION is_warden(check_user_id uuid)
 RETURNS boolean
 LANGUAGE sql

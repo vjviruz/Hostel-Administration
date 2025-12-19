@@ -66,7 +66,7 @@ const Students = () => {
 
     const adminRole = roles?.some((r) => r.role === "admin");
     const wardenRole = roles?.some((r) => r.role === "warden");
-    
+
     if (!adminRole && !wardenRole) {
       navigate("/dashboard");
       return;
@@ -81,7 +81,7 @@ const Students = () => {
         .select("hostel_id")
         .eq("id", session.user.id)
         .single();
-      
+
       setWardenHostelId(profile?.hostel_id || null);
     }
 
@@ -101,7 +101,7 @@ const Students = () => {
         .eq("user_id", session.user.id);
 
       const adminRole = roles?.some((r) => r.role === "admin");
-      
+
       // Get warden's hostel if warden
       let hostelId: string | null = null;
       if (!adminRole) {
@@ -114,13 +114,6 @@ const Students = () => {
       }
 
       // Get only users with student role
-      const { data: studentUsers } = await supabase
-        .from("user_roles")
-        .select("user_id")
-        .eq("role", "student");
-
-      const studentUserIds = studentUsers?.map(u => u.user_id) || [];
-
       let query = supabase
         .from("students")
         .select(`
@@ -128,7 +121,6 @@ const Students = () => {
           rooms (room_number),
           hostels (name)
         `)
-        .in("user_id", studentUserIds)
         .order("created_at", { ascending: false });
 
       // Filter by hostel for wardens
@@ -149,14 +141,35 @@ const Students = () => {
 
   const fetchRooms = async () => {
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+
+      const { data: roles } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", session.user.id);
+
+      const adminRole = roles?.some((r) => r.role === "admin");
+
+      // Get warden's hostel if warden
+      let hostelId: string | null = null;
+      if (!adminRole) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("hostel_id")
+          .eq("id", session.user.id)
+          .single();
+        hostelId = profile?.hostel_id || null;
+      }
+
       let query = supabase
         .from("rooms")
         .select("*")
         .order("room_number");
 
       // Filter by hostel for wardens
-      if (!isAdmin && wardenHostelId) {
-        query = query.eq("hostel_id", wardenHostelId);
+      if (!adminRole && hostelId) {
+        query = query.eq("hostel_id", hostelId);
       }
 
       const { data, error } = await query;
@@ -170,10 +183,35 @@ const Students = () => {
 
   const fetchHostels = async () => {
     try {
-      const { data, error } = await supabase
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+
+      const { data: roles } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", session.user.id);
+
+      const adminRole = roles?.some((r) => r.role === "admin");
+
+      let query = supabase
         .from("hostels")
         .select("*")
         .order("name");
+
+      // For wardens, only show their assigned hostel
+      if (!adminRole) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("hostel_id")
+          .eq("id", session.user.id)
+          .single();
+
+        if (profile?.hostel_id) {
+          query = query.eq("id", profile.hostel_id);
+        }
+      }
+
+      const { data, error } = await query;
 
       if (error) throw error;
       setHostels(data || []);
@@ -211,9 +249,9 @@ const Students = () => {
 
       const { error } = await supabase
         .from("students")
-        .update({ 
+        .update({
           room_id: selectedRoomId,
-          hostel_id: selectedHostelId || selectedStudent.hostel_id 
+          hostel_id: selectedHostelId || selectedStudent.hostel_id
         })
         .eq("id", selectedStudent.id);
 

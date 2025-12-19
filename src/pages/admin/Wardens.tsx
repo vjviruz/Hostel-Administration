@@ -135,84 +135,40 @@ export default function Wardens() {
       return;
     }
 
-    // Save current admin session before creating new user
-    const { data: { session: adminSession } } = await supabase.auth.getSession();
+    const hostelName = hostels.find(h => h.id === formData.hostel_id)?.name || "Assigned Hostel";
 
-    // Create auth user
-    const { data: authData, error: signUpError } = await supabase.auth.signUp({
-      email: formData.email,
-      password: formData.password,
-      options: {
-        data: {
-          full_name: formData.full_name,
+    try {
+      // Create warden user via Edge Function (won't log out admin)
+      const { data: createUserData, error: createUserError } = await supabase.functions.invoke("create-warden-user", {
+        body: {
+          email: formData.email,
+          password: formData.password,
+          fullName: formData.full_name,
           phone: formData.phone,
           address: formData.address,
-          department: "Warden",
+          hostelId: formData.hostel_id,
         },
-        emailRedirectTo: `${window.location.origin}/dashboard`,
-      },
-    });
-
-    // Immediately restore admin session
-    if (adminSession) {
-      await supabase.auth.setSession({
-        access_token: adminSession.access_token,
-        refresh_token: adminSession.refresh_token,
-      });
-    }
-
-    if (signUpError) {
-      toast({
-        title: "Error",
-        description: signUpError.message,
-        variant: "destructive",
-      });
-      return;
-    }
-
-    if (authData.user) {
-      // Add warden role
-      const { error: roleError } = await supabase.from("user_roles").insert({
-        user_id: authData.user.id,
-        role: "warden",
       });
 
-      if (roleError) {
+      if (createUserError) {
         toast({
           title: "Error",
-          description: "Failed to assign warden role: " + roleError.message,
+          description: createUserError.message || "Failed to create warden",
           variant: "destructive",
         });
         return;
       }
 
-      // Update profile with hostel_id - use upsert in case profile doesn't exist yet
-      const hostelName = hostels.find(h => h.id === formData.hostel_id)?.name || "Assigned Hostel";
-
-      if (formData.hostel_id) {
-        const { error: profileError } = await supabase
-          .from("profiles")
-          .upsert({
-            id: authData.user.id,
-            email: formData.email,
-            full_name: formData.full_name,
-            phone: formData.phone,
-            hostel_id: formData.hostel_id,
-            address: formData.address,
-            department: "Warden",
-          }, { onConflict: 'id' });
-
-        if (profileError) {
-          console.error("Profile update error:", profileError);
-          toast({
-            title: "Warning",
-            description: "Warden created but hostel assignment failed. Please edit to assign hostel.",
-            variant: "destructive",
-          });
-        }
+      if (createUserData?.error) {
+        toast({
+          title: "Error",
+          description: createUserData.error,
+          variant: "destructive",
+        });
+        return;
       }
 
-      // Send email notification to warden (will work once Resend is set up)
+      // Send email notification to warden via Gmail SMTP
       try {
         await supabase.functions.invoke("send-warden-email", {
           body: {
@@ -243,6 +199,12 @@ export default function Wardens() {
 
       resetForm();
       fetchWardens();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to create warden",
+        variant: "destructive",
+      });
     }
   };
 

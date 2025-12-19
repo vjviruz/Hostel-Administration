@@ -11,6 +11,7 @@ const Dashboard = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [userName, setUserName] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     totalStudents: 0,
@@ -66,6 +67,19 @@ const Dashboard = () => {
       setUserRole(roleData.role);
     }
 
+    // Fetch user's name from profiles
+    const { data: profileData } = await supabase
+      .from("profiles")
+      .select("full_name")
+      .eq("id", session.user.id)
+      .single();
+
+    if (profileData?.full_name) {
+      setUserName(profileData.full_name);
+    } else {
+      setUserName(session.user.user_metadata?.full_name || null);
+    }
+
     setLoading(false);
   };
 
@@ -81,19 +95,10 @@ const Dashboard = () => {
         wardenHostelId = profile?.hostel_id || null;
       }
 
-      // Get student user IDs
-      const { data: studentUsers } = await supabase
-        .from("user_roles")
-        .select("user_id")
-        .eq("role", "student");
-
-      const studentUserIds = studentUsers?.map(u => u.user_id) || [];
-
       // Count students based on role
       let studentQuery = supabase
         .from("students")
-        .select("*", { count: "exact", head: true })
-        .in("user_id", studentUserIds);
+        .select("*", { count: "exact", head: true });
 
       if (userRole === "warden" && wardenHostelId) {
         studentQuery = studentQuery.eq("hostel_id", wardenHostelId);
@@ -115,8 +120,7 @@ const Dashboard = () => {
       // Get student IDs for fee/leave filtering
       let studentIdsQuery = supabase
         .from("students")
-        .select("id")
-        .in("user_id", studentUserIds);
+        .select("id");
 
       if (userRole === "warden" && wardenHostelId) {
         studentIdsQuery = studentIdsQuery.eq("hostel_id", wardenHostelId);
@@ -261,7 +265,7 @@ const Dashboard = () => {
       <div className="container mx-auto px-4 py-8">
         <div className="mb-8">
           <h1 className="text-3xl font-bold mb-2">
-            Welcome, {user?.user_metadata?.full_name || user?.email}
+            Welcome, <span className="text-primary">{userName || user?.email}</span>
           </h1>
           <p className="text-muted-foreground">
             Role: <span className="font-semibold capitalize">{userRole}</span>
@@ -487,19 +491,18 @@ const Dashboard = () => {
                   <CardDescription>Fee payment status</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {studentData?.fees && studentData.fees.length > 0 ? (
+                  {studentData?.fee_amount ? (
                     <div>
-                      {studentData.fees.filter(f => !f.paid).length > 0 ? (
-                        <div>
-                          <p className="text-warning font-semibold">
-                            {studentData.fees.filter(f => !f.paid).length} pending payment(s)
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            Total: ₹{studentData.fees.filter(f => !f.paid).reduce((sum, f) => sum + parseFloat(f.amount), 0)}
-                          </p>
-                        </div>
+                      <p className="text-2xl font-bold text-primary">
+                        ₹{studentData.fee_amount.toLocaleString('en-IN')}
+                      </p>
+                      <p className="text-sm text-muted-foreground capitalize mt-1">
+                        Category: {studentData.hostel_category || "General"}
+                      </p>
+                      {studentData.fee_paid ? (
+                        <p className="text-success font-semibold mt-2">✅ Fee Paid</p>
                       ) : (
-                        <p className="text-success font-semibold">All fees paid</p>
+                        <p className="text-warning font-semibold mt-2">⏳ Payment Pending</p>
                       )}
                     </div>
                   ) : (
@@ -508,26 +511,33 @@ const Dashboard = () => {
                 </CardContent>
               </Card>
 
-              <Card className="shadow-card hover:shadow-glow transition-all">
+              <Card
+                className="shadow-card hover:shadow-glow transition-all cursor-pointer"
+                onClick={() => navigate("/leaves")}
+              >
                 <CardHeader>
                   <CardTitle>My Leaves</CardTitle>
                   <CardDescription>Leave request history</CardDescription>
                 </CardHeader>
                 <CardContent>
                   {studentData?.leaves && studentData.leaves.length > 0 ? (
-                    <div>
+                    <div className="space-y-1">
                       <p className="text-sm">
-                        <span className="font-semibold">{studentData.leaves.filter(l => l.status === 'pending').length}</span> pending
+                        <span className="font-semibold text-yellow-600">{studentData.leaves.filter(l => l.status === 'pending').length}</span> pending
                       </p>
                       <p className="text-sm">
-                        <span className="font-semibold">{studentData.leaves.filter(l => l.status === 'approved').length}</span> approved
+                        <span className="font-semibold text-green-600">{studentData.leaves.filter(l => l.status === 'approved').length}</span> approved
                       </p>
                       <p className="text-sm">
-                        <span className="font-semibold">{studentData.leaves.filter(l => l.status === 'rejected').length}</span> rejected
+                        <span className="font-semibold text-red-600">{studentData.leaves.filter(l => l.status === 'rejected').length}</span> rejected
                       </p>
+                      <p className="text-xs text-primary mt-2">Click to manage leaves →</p>
                     </div>
                   ) : (
-                    <p className="text-muted-foreground">No leaves requested</p>
+                    <div>
+                      <p className="text-muted-foreground">No leaves requested</p>
+                      <p className="text-xs text-primary mt-2">Click to apply for leave →</p>
+                    </div>
                   )}
                 </CardContent>
               </Card>

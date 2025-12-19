@@ -10,9 +10,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { Users, Search, Plus, Upload, UserPlus, Home, Filter, CheckSquare, Mail } from "lucide-react";
+import { Users, Search, Plus, Upload, UserPlus, Home, Filter, CheckSquare, Mail, Download } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import * as XLSX from "xlsx";
+import * as z from "zod";
+import { generatePassword } from "@/utils/helpers";
 
 interface Applicant {
   id: string;
@@ -77,15 +79,20 @@ const getFeeAmount = (category: string) => {
   return cat ? cat.amount : 50000;
 };
 
+// Form Validation Schema
+const applicantSchema = z.object({
+  reg_no: z.string().min(5, "Registration number must be at least 5 characters"),
+  full_name: z.string().min(3, "Full name must be at least 3 characters"),
+  email: z.string().email("Invalid email address"),
+  phone: z.string().min(10, "Phone number must be at least 10 digits"),
+  department: z.string().min(1, "Department is required"),
+  stream: z.string().min(1, "Stream is required"),
+  year: z.string().min(1, "Year is required"),
+  hostel_category: z.string().min(1, "Hostel category is required"),
+});
+
 // Generate secure random password
-const generatePassword = () => {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  let password = "Hostel@";
-  for (let i = 0; i < 6; i++) {
-    password += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return password;
-};
+// Moved to src/utils/helpers.ts
 
 const StudentApplicants = () => {
   const navigate = useNavigate();
@@ -192,6 +199,15 @@ const StudentApplicants = () => {
 
   const handleAddApplicant = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // Validate inputs
+    const validationResult = applicantSchema.safeParse(newApplicant);
+    if (!validationResult.success) {
+      validationResult.error.errors.forEach((err) => {
+        toast.error(err.message);
+      });
+      return;
+    }
 
     try {
       const { error } = await supabase.from("student_applicants").insert([
@@ -327,64 +343,81 @@ const StudentApplicants = () => {
       // Generate password
       const tempPassword = generatePassword();
 
-      // Create auth user for the student
-      const { data: authData, error: signUpError } = await supabase.auth.signUp({
-        email: selectedApplicant.email,
-        password: tempPassword,
-        options: {
-          data: {
-            full_name: selectedApplicant.full_name,
-            phone: selectedApplicant.phone,
-            department: selectedApplicant.department,
-            role: "student",
-            reg_no: selectedApplicant.reg_no,
-          },
+      // Create auth user via Edge Function (won't log out admin)
+      const { data: createUserData, error: createUserError } = await supabase.functions.invoke("create-student-user", {
+        body: {
+          email: selectedApplicant.email,
+          password: tempPassword,
+          fullName: selectedApplicant.full_name,
+          phone: selectedApplicant.phone,
+          department: selectedApplicant.department,
+          regNo: selectedApplicant.reg_no,
+          hostelId: selectedHostelId,
+          roomId: selectedRoomId,
         },
       });
 
-      if (signUpError) throw signUpError;
+      if (createUserError) throw createUserError;
+      if (createUserData?.error) throw new Error(createUserData.error);
 
-      if (authData.user) {
-        // Update applicant status
-        await supabase
-          .from("student_applicants")
-          .update({ status: "assigned" })
-          .eq("id", selectedApplicant.id);
+      const userId = createUserData?.user?.id;
+      if (!userId) throw new Error("Failed to create user account");
 
-        // Update student record with hostel and room
-        await supabase
-          .from("students")
-          .update({
-            hostel_id: selectedHostelId,
-            room_id: selectedRoomId,
-            year: selectedApplicant.year,
-            stream: selectedApplicant.stream,
-            hostel_category: selectedApplicant.hostel_category || "general",
-            fee_amount: getFeeAmount(selectedApplicant.hostel_category || "general"),
-            fee_paid: false,
-          })
-          .eq("user_id", authData.user.id);
+      // Ensure user_roles record exists
+      await supabase
+        .from("user_roles")
+        .upsert({ user_id: userId, role: "student" }, { onConflict: 'user_id,role' })
+        .select();
 
-        // Send email notification
-        if (hostel && room) {
-          await sendAssignmentEmail(
-            selectedApplicant.email,
-            selectedApplicant.full_name,
-            hostel.name,
-            room.room_number,
-            room.floor,
-            tempPassword
-          );
-        }
+      // Update applicant status
+      await supabase
+        .from("student_applicants")
+        .update({ status: "assigned" })
+        .eq("id", selectedApplicant.id);
 
-        toast.success("Student assigned successfully. Email sent with credentials.");
-        setAssignDialogOpen(false);
-        setSelectedApplicant(null);
-        setSelectedHostelId("");
-        setSelectedRoomId("");
-        fetchApplicants();
+      // Update/create student record with hostel and room
+      const { error: studentError } = await supabase
+        .from("students")
+        .upsert({
+          user_id: userId,
+          reg_no: selectedApplicant.reg_no,
+          full_name: selectedApplicant.full_name,
+          email: selectedApplicant.email,
+          phone: selectedApplicant.phone || "",
+          department: selectedApplicant.department || "",
+          hostel_id: selectedHostelId,
+          room_id: selectedRoomId,
+          year: selectedApplicant.year,
+          stream: selectedApplicant.stream,
+          hostel_category: selectedApplicant.hostel_category || "general",
+          fee_amount: getFeeAmount(selectedApplicant.hostel_category || "general"),
+          fee_paid: false,
+        }, { onConflict: 'user_id' });
+
+      if (studentError) {
+        console.error("Error upserting student:", studentError);
       }
+
+      // Send email notification
+      if (hostel && room) {
+        await sendAssignmentEmail(
+          selectedApplicant.email,
+          selectedApplicant.full_name,
+          hostel.name,
+          room.room_number,
+          room.floor,
+          tempPassword
+        );
+      }
+
+      toast.success("Student assigned successfully. Email sent with credentials.");
+      setAssignDialogOpen(false);
+      setSelectedApplicant(null);
+      setSelectedHostelId("");
+      setSelectedRoomId("");
+      fetchApplicants();
     } catch (error: any) {
+      console.error("Assign student error:", error);
       toast.error(error.message || "Error assigning student");
     }
   };
@@ -438,63 +471,80 @@ const StudentApplicants = () => {
         try {
           const tempPassword = generatePassword();
 
-          // Create auth user
-          const { data: authData, error: signUpError } = await supabase.auth.signUp({
-            email: applicant.email,
-            password: tempPassword,
-            options: {
-              data: {
-                full_name: applicant.full_name,
-                phone: applicant.phone,
-                department: applicant.department,
-                role: "student",
-                reg_no: applicant.reg_no,
-              },
+          // Create auth user via Edge Function (won't log out admin)
+          const { data: createUserData, error: createUserError } = await supabase.functions.invoke("create-student-user", {
+            body: {
+              email: applicant.email,
+              password: tempPassword,
+              fullName: applicant.full_name,
+              phone: applicant.phone,
+              department: applicant.department,
+              regNo: applicant.reg_no,
             },
           });
 
-          if (signUpError) {
-            console.error("Error creating user:", signUpError);
+          if (createUserError || createUserData?.error) {
+            console.error("Error creating user:", createUserError || createUserData?.error);
             failCount++;
             continue;
           }
 
-          if (authData.user) {
-            // Update applicant status
-            await supabase
-              .from("student_applicants")
-              .update({ status: "assigned" })
-              .eq("id", applicant.id);
-
-            // Update student record
-            await supabase
-              .from("students")
-              .update({
-                hostel_id: selectedHostelId,
-                room_id: currentRoom.id,
-                year: applicant.year,
-                stream: applicant.stream,
-                hostel_category: applicant.hostel_category || "general",
-                fee_amount: getFeeAmount(applicant.hostel_category || "general"),
-                fee_paid: false,
-              })
-              .eq("user_id", authData.user.id);
-
-            // Send email
-            if (hostel) {
-              await sendAssignmentEmail(
-                applicant.email,
-                applicant.full_name,
-                hostel.name,
-                currentRoom.room_number,
-                currentRoom.floor,
-                tempPassword
-              );
-            }
-
-            roomOccupancy++;
-            successCount++;
+          const userId = createUserData?.user?.id;
+          if (!userId) {
+            console.error("No user ID returned");
+            failCount++;
+            continue;
           }
+
+          // Ensure user_roles record exists
+          await supabase
+            .from("user_roles")
+            .upsert({ user_id: userId, role: "student" }, { onConflict: 'user_id,role' })
+            .select();
+
+          // Update applicant status
+          await supabase
+            .from("student_applicants")
+            .update({ status: "assigned" })
+            .eq("id", applicant.id);
+
+          // Update/create student record
+          const { error: studentError } = await supabase
+            .from("students")
+            .upsert({
+              user_id: userId,
+              reg_no: applicant.reg_no,
+              full_name: applicant.full_name,
+              email: applicant.email,
+              phone: applicant.phone || "",
+              department: applicant.department || "",
+              hostel_id: selectedHostelId,
+              room_id: currentRoom.id,
+              year: applicant.year,
+              stream: applicant.stream,
+              hostel_category: applicant.hostel_category || "general",
+              fee_amount: getFeeAmount(applicant.hostel_category || "general"),
+              fee_paid: false,
+            }, { onConflict: 'user_id' });
+
+          if (studentError) {
+            console.error("Error upserting student:", studentError);
+          }
+
+          // Send email
+          if (hostel) {
+            await sendAssignmentEmail(
+              applicant.email,
+              applicant.full_name,
+              hostel.name,
+              currentRoom.room_number,
+              currentRoom.floor,
+              tempPassword
+            );
+          }
+
+          roomOccupancy++;
+          successCount++;
         } catch (err) {
           console.error("Error assigning:", err);
           failCount++;
@@ -601,6 +651,25 @@ const StudentApplicants = () => {
           <Button variant="outline" onClick={() => fileInputRef.current?.click()}>
             <Upload className="w-4 h-4 mr-2" />
             Upload Excel/CSV
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              const csvContent = `reg_no,full_name,email,phone,department,stream,year,hostel_category
+245213001,Student Name,student@email.com,9876543210,Computer Science,Aided,1,general
+245213002,Another Student,another@email.com,9876543211,Electronics,Shift-I,2,delux`;
+              const blob = new Blob([csvContent], { type: 'text/csv' });
+              const url = window.URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'student_upload_template.csv';
+              a.click();
+              window.URL.revokeObjectURL(url);
+              toast.success('Template downloaded!');
+            }}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Download Template
           </Button>
           <input
             ref={fileInputRef}

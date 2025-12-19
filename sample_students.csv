@@ -1,0 +1,7 @@
+reg_no,full_name,email,phone,department,stream,year,hostel_category
+245213216,Sedhuraman,ca245213216@bhc.edu.in,9876543216,Computer Science,Aided,1,general
+245213211,Kishore,ca245213211@bhc.edu.in,9876543211,Computer Science,Aided,1,general
+245213220,Vijay Babu,ca245213220@bhc.edu.in,9876543220,Computer Science,Shift-I,2,general
+245213229,Barath Rajan,ca245213229@bhc.edu.in,9876543229,Computer Science,Shift-I,2,delux
+245213230,Joseph,ca245213230@bhc.edu.in,9876543230,Computer Science,Shift-II,3,general
+245213241,Aakash,ca245213241@bhc.edu.in,9876543241,Computer Science,Shift-II,3,international
