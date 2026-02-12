@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { generatePassword } from "./helpers";
+import { generatePassword } from "@/utils/helpers";
 
 describe("generatePassword", () => {
     it("should generate a password of length 13 (Hostel@ + 6 chars)", () => {
