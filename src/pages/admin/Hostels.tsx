@@ -17,8 +17,17 @@ interface Hostel {
   address: string | null;
   capacity: number;
   created_at: string;
+  type: string;
+  category: string; // general, deluxe, international
   roomCount?: number;
 }
+
+// Hostel category options with colors
+const HOSTEL_CATEGORIES = [
+  { value: "general", label: "General", color: "bg-green-100 text-green-700 border-green-200" },
+  { value: "deluxe", label: "Deluxe", color: "bg-amber-100 text-amber-700 border-amber-200" },
+  { value: "international", label: "International", color: "bg-blue-100 text-blue-700 border-blue-200" },
+];
 
 export default function Hostels() {
   const navigate = useNavigate();
@@ -32,11 +41,15 @@ export default function Hostels() {
     name: "",
     address: "",
     capacity: "",
+    type: "boys",
+    category: "general",
   });
   const [editFormData, setEditFormData] = useState({
     name: "",
     address: "",
     capacity: "",
+    type: "boys",
+    category: "general",
   });
 
   useEffect(() => {
@@ -65,24 +78,45 @@ export default function Hostels() {
   };
 
   const fetchHostels = async () => {
-    const { data: hostelsData, error } = await supabase
-      .from("hostels")
-      .select("*")
-      .order("created_at", { ascending: false });
+    try {
+      // Single query with aggregated room count (fixes N+1 problem)
+      const { data: hostelsData, error } = await supabase
+        .from("hostels")
+        .select(`
+          *,
+          rooms(count)
+        `)
+        .order("created_at", { ascending: false });
 
-    if (!error && hostelsData) {
-      // Get room counts for each hostel
-      const hostelsWithRooms = await Promise.all(
-        hostelsData.map(async (hostel) => {
-          const { count } = await supabase
-            .from("rooms")
-            .select("*", { count: "exact", head: true })
-            .eq("hostel_id", hostel.id);
-          return { ...hostel, roomCount: count || 0 };
-        })
-      );
-      setHostels(hostelsWithRooms);
+      if (error) {
+        toast({
+          title: "Error",
+          description: "Failed to load hostels",
+          variant: "destructive",
+        });
+        setLoading(false);
+        return;
+      }
+
+      if (hostelsData) {
+        // Map the aggregated count to roomCount property
+        const formattedHostels = hostelsData.map((hostel: any) => ({
+          ...hostel,
+          roomCount: hostel.rooms?.[0]?.count || 0,
+          rooms: undefined, // Remove the rooms property after extracting count
+        }));
+
+        setHostels(formattedHostels);
+      }
+    } catch (error) {
+      console.error("Error fetching hostels:", error);
+      toast({
+        title: "Error",
+        description: "An error occurred while loading hostels",
+        variant: "destructive",
+      });
     }
+
     setLoading(false);
   };
 
@@ -111,6 +145,8 @@ export default function Hostels() {
       name: formData.name.trim(),
       address: formData.address.trim() || null,
       capacity: parseInt(formData.capacity) || 0,
+      type: formData.type,
+      category: formData.category,
     });
 
     if (error) {
@@ -128,7 +164,7 @@ export default function Hostels() {
     });
 
     setShowForm(false);
-    setFormData({ name: "", address: "", capacity: "" });
+    setFormData({ name: "", address: "", capacity: "", type: "boys", category: "general" });
     fetchHostels();
   };
 
@@ -152,6 +188,8 @@ export default function Hostels() {
         name: editFormData.name.trim(),
         address: editFormData.address.trim() || null,
         capacity: parseInt(editFormData.capacity) || 0,
+        type: editFormData.type,
+        category: editFormData.category,
       })
       .eq("id", selectedHostel.id);
 
@@ -203,6 +241,8 @@ export default function Hostels() {
       name: hostel.name,
       address: hostel.address || "",
       capacity: hostel.capacity.toString(),
+      type: hostel.type,
+      category: hostel.category || "general",
     });
     setEditDialogOpen(true);
   };
@@ -219,18 +259,21 @@ export default function Hostels() {
 
   return (
     <Layout>
-      <div className="container mx-auto p-6 max-w-7xl">
-        <div className="flex justify-between items-center mb-6">
-          <div>
-            <h1 className="text-3xl font-bold text-foreground flex items-center gap-2">
-              <Building2 className="h-8 w-8" />
-              Hostel Management
+      <div className="container mx-auto px-3 sm:px-4 md:px-6 lg:px-8 py-4 sm:py-6 md:py-8 max-w-7xl">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sm:gap-4 mb-4 sm:mb-6">
+          <div className="flex-1 min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-bold text-foreground flex items-center gap-2">
+              <Building2 className="h-6 w-6 sm:h-8 sm:h-8 flex-shrink-0" />
+              <span className="truncate">Hostel Management</span>
             </h1>
-            <p className="text-muted-foreground mt-1">
+            <p className="text-sm sm:text-base text-muted-foreground mt-1">
               Create and manage hostels, then add rooms inside each hostel
             </p>
           </div>
-          <Button onClick={() => setShowForm(!showForm)}>
+          <Button
+            onClick={() => setShowForm(!showForm)}
+            className="w-full sm:w-auto touch-manipulation"
+          >
             <Plus className="w-4 h-4 mr-2" />
             {showForm ? "Cancel" : "Create Hostel"}
           </Button>
@@ -279,7 +322,45 @@ export default function Hostels() {
                     placeholder="Maximum number of students"
                   />
                 </div>
-                <Button type="submit" className="w-full">
+                <div>
+                  <Label>Hostel Type</Label>
+                  <div className="flex flex-wrap gap-3 sm:gap-4 mt-2">
+                    {["boys", "girls", "co-ed"].map((type) => (
+                      <div key={type} className="flex items-center space-x-2">
+                        <input
+                          type="radio"
+                          id={`type-${type}`}
+                          name="hostelType"
+                          value={type}
+                          checked={formData.type === type}
+                          onChange={(e) => setFormData({ ...formData, type: e.target.value })}
+                          className="accent-primary"
+                        />
+                        <Label htmlFor={`type-${type}`} className="capitalize cursor-pointer">{type}</Label>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <Label>Hostel Category</Label>
+                  <div className="flex flex-wrap gap-3 sm:gap-4 mt-2">
+                    {HOSTEL_CATEGORIES.map((cat) => (
+                      <div key={cat.value} className="flex items-center space-x-2">
+                        <input
+                          type="radio"
+                          id={`category-${cat.value}`}
+                          name="hostelCategory"
+                          value={cat.value}
+                          checked={formData.category === cat.value}
+                          onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                          className="accent-primary"
+                        />
+                        <Label htmlFor={`category-${cat.value}`} className="cursor-pointer">{cat.label}</Label>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <Button type="submit" className="w-full touch-manipulation">
                   Create Hostel
                 </Button>
               </form>
@@ -287,7 +368,7 @@ export default function Hostels() {
           </Card>
         )}
 
-        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {hostels.length === 0 ? (
             <Card className="col-span-full">
               <CardContent className="pt-6 text-center">
@@ -304,69 +385,88 @@ export default function Hostels() {
             </Card>
           ) : (
             hostels.map((hostel) => (
-              <Card key={hostel.id} className="shadow-card hover:shadow-glow transition-all">
-                <CardContent className="pt-6">
+              <Card key={hostel.id} className="shadow-card hover:shadow-glow transition-all touch-manipulation">
+                <CardContent className="pt-4 sm:pt-6">
                   <div className="space-y-3">
-                    <div className="flex items-start justify-between">
-                      <h3 className="font-bold text-lg">{hostel.name}</h3>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+                        <h3 className="font-bold text-base sm:text-lg break-words">{hostel.name}</h3>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase font-bold border flex-shrink-0 ${hostel.type === 'girls' ? 'bg-pink-100 text-pink-600 border-pink-200' :
+                          hostel.type === 'boys' ? 'bg-blue-100 text-blue-600 border-blue-200' :
+                            'bg-purple-100 text-purple-600 border-purple-200'
+                          }`}>
+                          {hostel.type}
+                        </span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase font-bold border flex-shrink-0 ${HOSTEL_CATEGORIES.find(c => c.value === hostel.category)?.color || 'bg-green-100 text-green-700 border-green-200'
+                          }`}>
+                          {hostel.category || 'general'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="space-y-2 text-sm">
+                    <div className="space-y-2 text-xs sm:text-sm">
                       {hostel.address && (
                         <div className="flex items-center gap-2 text-muted-foreground">
-                          <MapPin className="h-4 w-4" />
-                          {hostel.address}
+                          <MapPin className="h-4 w-4 flex-shrink-0" />
+                          <span className="break-words">{hostel.address}</span>
                         </div>
                       )}
                       <div className="flex items-center gap-2 text-muted-foreground">
-                        <Users className="h-4 w-4" />
+                        <Users className="h-4 w-4 flex-shrink-0" />
                         Capacity: {hostel.capacity}
                       </div>
                       <div className="flex items-center gap-2 text-muted-foreground">
-                        <Home className="h-4 w-4" />
+                        <Home className="h-4 w-4 flex-shrink-0" />
                         Rooms: {hostel.roomCount}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 pt-2">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
                       <Button
                         variant="default"
                         size="sm"
-                        className="flex-1"
+                        className="flex-1 touch-manipulation min-h-[44px]"
                         onClick={() => navigate(`/admin/hostels/${hostel.id}`)}
                       >
                         Manage Rooms
                         <ArrowRight className="w-4 h-4 ml-1" />
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openEditDialog(hostel)}
-                      >
-                        <Edit className="w-4 h-4" />
-                      </Button>
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button variant="outline" size="sm" className="text-destructive">
-                            <Trash2 className="w-4 h-4" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Delete Hostel?</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              Are you sure you want to delete {hostel.name}? This will also delete all rooms in this hostel. This action cannot be undone.
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>Cancel</AlertDialogCancel>
-                            <AlertDialogAction
-                              onClick={() => handleDelete(hostel.id)}
-                              className="bg-destructive text-destructive-foreground"
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openEditDialog(hostel)}
+                          className="flex-1 sm:flex-initial touch-manipulation min-h-[44px]"
+                        >
+                          <Edit className="w-4 h-4" />
+                        </Button>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="flex-1 sm:flex-initial text-destructive touch-manipulation min-h-[44px]"
                             >
-                              Delete
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                              <Trash2 className="w-4 h-4" />
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent className="max-w-[95vw] sm:max-w-[425px]">
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Delete Hostel?</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                Are you sure you want to delete {hostel.name}? This will also delete all rooms in this hostel. This action cannot be undone.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter className="flex-col-reverse sm:flex-row gap-2">
+                              <AlertDialogCancel className="w-full sm:w-auto">Cancel</AlertDialogCancel>
+                              <AlertDialogAction
+                                onClick={() => handleDelete(hostel.id)}
+                                className="w-full sm:w-auto bg-destructive text-destructive-foreground"
+                              >
+                                Delete
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </div>
                     </div>
                   </div>
                 </CardContent>
@@ -377,7 +477,7 @@ export default function Hostels() {
 
         {/* Edit Hostel Dialog */}
         <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] sm:max-w-[425px]">
             <DialogHeader>
               <DialogTitle>Edit Hostel</DialogTitle>
               <DialogDescription>
@@ -415,15 +515,35 @@ export default function Hostels() {
                   }
                 />
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="space-y-2">
+                <Label>Hostel Category</Label>
+                <div className="flex flex-wrap gap-3 sm:gap-4">
+                  {HOSTEL_CATEGORIES.map((cat) => (
+                    <div key={cat.value} className="flex items-center space-x-2">
+                      <input
+                        type="radio"
+                        id={`edit-category-${cat.value}`}
+                        name="editHostelCategory"
+                        value={cat.value}
+                        checked={editFormData.category === cat.value}
+                        onChange={(e) => setEditFormData({ ...editFormData, category: e.target.value })}
+                        className="accent-primary"
+                      />
+                      <Label htmlFor={`edit-category-${cat.value}`} className="cursor-pointer">{cat.label}</Label>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setEditDialogOpen(false)}
+                  className="w-full sm:w-auto"
                 >
                   Cancel
                 </Button>
-                <Button type="submit">Save Changes</Button>
+                <Button type="submit" className="w-full sm:w-auto">Save Changes</Button>
               </div>
             </form>
           </DialogContent>

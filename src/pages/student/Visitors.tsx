@@ -87,7 +87,7 @@ export default function Visitors() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (!studentId) {
       toast({
         title: "Error",
@@ -144,18 +144,21 @@ export default function Visitors() {
 
   return (
     <Layout>
-      <div className="container mx-auto p-6 max-w-7xl">
-        <div className="flex justify-between items-center mb-6">
+      <div className="container mx-auto px-3 sm:px-4 md:px-6 lg:px-8 py-4 sm:py-6 md:py-8 max-w-7xl">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sm:gap-4 mb-4 sm:mb-6">
           <div>
-            <h1 className="text-3xl font-bold text-foreground flex items-center gap-2">
-              <Users className="h-8 w-8" />
-              Visitor Logs
+            <h1 className="text-2xl sm:text-3xl font-bold text-foreground flex items-center gap-2">
+              <Users className="h-6 w-6 sm:h-8 sm:w-8 flex-shrink-0" />
+              <span className="truncate">Visitor Logs</span>
             </h1>
-            <p className="text-muted-foreground mt-1">
+            <p className="text-sm sm:text-base text-muted-foreground mt-1">
               Track your hostel visitors
             </p>
           </div>
-          <Button onClick={() => setShowForm(!showForm)}>
+          <Button
+            onClick={() => setShowForm(!showForm)}
+            className="w-full sm:w-auto touch-manipulation"
+          >
             {showForm ? "Cancel" : "Log New Visitor"}
           </Button>
         </div>
@@ -167,7 +170,7 @@ export default function Visitors() {
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                   <div>
                     <Label htmlFor="visitor_name">Visitor Name*</Label>
                     <Input
@@ -236,7 +239,7 @@ export default function Visitors() {
                     rows={3}
                   />
                 </div>
-                <Button type="submit" className="w-full">
+                <Button type="submit" className="w-full touch-manipulation">
                   Log Visitor
                 </Button>
               </form>
@@ -267,34 +270,34 @@ export default function Visitors() {
             </Card>
           ) : (
             filteredVisitors.map((visitor) => (
-              <Card key={visitor.id}>
-                <CardContent className="pt-6">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <Card key={visitor.id} className="touch-manipulation">
+                <CardContent className="pt-4 sm:pt-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                     <div>
-                      <p className="text-sm text-muted-foreground">Visitor Name</p>
-                      <p className="font-semibold">{visitor.visitor_name}</p>
+                      <p className="text-xs sm:text-sm text-muted-foreground">Visitor Name</p>
+                      <p className="font-semibold text-sm sm:text-base break-words">{visitor.visitor_name}</p>
                     </div>
                     <div>
-                      <p className="text-sm text-muted-foreground">Relationship</p>
-                      <p className="font-semibold">{visitor.relationship || "N/A"}</p>
+                      <p className="text-xs sm:text-sm text-muted-foreground">Relationship</p>
+                      <p className="font-semibold text-sm sm:text-base break-words">{visitor.relationship || "N/A"}</p>
                     </div>
                     <div>
-                      <p className="text-sm text-muted-foreground">Visit Date</p>
-                      <p className="font-semibold">
+                      <p className="text-xs sm:text-sm text-muted-foreground">Visit Date</p>
+                      <p className="font-semibold text-sm sm:text-base">
                         {format(new Date(visitor.visit_date), "MMM dd, yyyy")}
                       </p>
                     </div>
                     <div>
-                      <p className="text-sm text-muted-foreground">Check-in Time</p>
-                      <p className="font-semibold">{visitor.check_in_time}</p>
+                      <p className="text-xs sm:text-sm text-muted-foreground">Check-in Time</p>
+                      <p className="font-semibold text-sm sm:text-base">{visitor.check_in_time}</p>
                     </div>
-                    <div className="col-span-2">
-                      <p className="text-sm text-muted-foreground">Purpose</p>
-                      <p className="font-semibold">{visitor.purpose || "N/A"}</p>
+                    <div className="sm:col-span-2">
+                      <p className="text-xs sm:text-sm text-muted-foreground">Purpose</p>
+                      <p className="font-semibold text-sm sm:text-base break-words">{visitor.purpose || "N/A"}</p>
                     </div>
                     <div>
-                      <p className="text-sm text-muted-foreground">Phone</p>
-                      <p className="font-semibold">{visitor.visitor_phone || "N/A"}</p>
+                      <p className="text-xs sm:text-sm text-muted-foreground">Phone</p>
+                      <p className="font-semibold text-sm sm:text-base break-words">{visitor.visitor_phone || "N/A"}</p>
                     </div>
                   </div>
                 </CardContent>

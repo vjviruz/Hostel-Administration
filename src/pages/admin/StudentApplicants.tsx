@@ -11,10 +11,17 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Users, Search, Plus, Upload, UserPlus, Home, Filter, CheckSquare, Mail, Download } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import * as XLSX from "xlsx";
 import * as z from "zod";
 import { generatePassword } from "@/utils/helpers";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 interface Applicant {
   id: string;
@@ -28,12 +35,15 @@ interface Applicant {
   hostel_category: string;
   status: string;
   applied_at: string;
+  gender: string;
 }
 
 interface Hostel {
   id: string;
   name: string;
   capacity: number;
+  type?: string;
+  category?: string; // general, deluxe, international
 }
 
 interface Room {
@@ -50,7 +60,7 @@ const STREAM_OPTIONS = ["Aided", "Shift-I", "Shift-II"];
 // Hostel categories with pricing
 const HOSTEL_CATEGORIES = [
   { value: "general", label: "General", amount: 50000 },
-  { value: "delux", label: "Delux", amount: 75000 },
+  { value: "deluxe", label: "Deluxe", amount: 75000 },
   { value: "international", label: "International", amount: 100000 },
 ];
 
@@ -75,7 +85,8 @@ const DEPARTMENTS = [
 
 // Helper to get fee amount from category
 const getFeeAmount = (category: string) => {
-  const cat = HOSTEL_CATEGORIES.find(c => c.value === category);
+  const normalizedCategory = category.toLowerCase() === "delux" ? "deluxe" : category.toLowerCase();
+  const cat = HOSTEL_CATEGORIES.find(c => c.value === normalizedCategory);
   return cat ? cat.amount : 50000;
 };
 
@@ -89,10 +100,8 @@ const applicantSchema = z.object({
   stream: z.string().min(1, "Stream is required"),
   year: z.string().min(1, "Year is required"),
   hostel_category: z.string().min(1, "Hostel category is required"),
+  gender: z.string().min(1, "Gender is required"),
 });
-
-// Generate secure random password
-// Moved to src/utils/helpers.ts
 
 const StudentApplicants = () => {
   const navigate = useNavigate();
@@ -112,6 +121,7 @@ const StudentApplicants = () => {
   const [filterStream, setFilterStream] = useState<string>("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkAssigning, setBulkAssigning] = useState(false);
+  const [assigning, setAssigning] = useState(false); // Prevent double-click on Assign button
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [newApplicant, setNewApplicant] = useState({
@@ -123,6 +133,7 @@ const StudentApplicants = () => {
     stream: "Aided",
     year: "1",
     hostel_category: "general",
+    gender: "male",
   });
 
   useEffect(() => {
@@ -160,7 +171,7 @@ const StudentApplicants = () => {
         .order("applied_at", { ascending: false });
 
       if (error) throw error;
-      setApplicants(data || []);
+      setApplicants((data as unknown as Applicant[]) || []);
     } catch (error: any) {
       toast.error("Error fetching applicants");
     } finally {
@@ -220,6 +231,7 @@ const StudentApplicants = () => {
           stream: newApplicant.stream,
           year: parseInt(newApplicant.year),
           hostel_category: newApplicant.hostel_category,
+          gender: newApplicant.gender,
           status: "pending",
         },
       ]);
@@ -237,6 +249,7 @@ const StudentApplicants = () => {
         stream: "Aided",
         year: "1",
         hostel_category: "general",
+        gender: "male",
       });
       fetchApplicants();
     } catch (error: any) {
@@ -266,6 +279,7 @@ const StudentApplicants = () => {
           stream: row.stream || row.Stream || "Aided",
           year: parseInt(row.year || row.Year || "1"),
           hostel_category: (row.hostel_category || row["Hostel Category"] || row.category || "general").toLowerCase(),
+          gender: (row.gender || row.Gender || "male").toLowerCase(),
           status: "pending",
         }));
 
@@ -307,8 +321,9 @@ const StudentApplicants = () => {
     password: string
   ) => {
     try {
-      const { error } = await supabase.functions.invoke("send-assignment-email", {
+      const { error } = await supabase.functions.invoke("send-hostel-notification", {
         body: {
+          type: "assignment",
           to: email,
           studentName: fullName,
           hostelName,
@@ -331,6 +346,10 @@ const StudentApplicants = () => {
       return;
     }
 
+    // Prevent double submission
+    if (assigning) return;
+    setAssigning(true);
+
     try {
       const room = rooms.find((r) => r.id === selectedRoomId);
       const hostel = hostels.find((h) => h.id === selectedHostelId);
@@ -340,8 +359,26 @@ const StudentApplicants = () => {
         return;
       }
 
+      // Gender validation: Prevent assigning wrong gender to hostel
+      if (hostel && (hostel as any).type && (hostel as any).type !== 'co-ed') {
+        const applicantGender = selectedApplicant.gender || 'male';
+        const hostelType = (hostel as any).type;
+        if (hostelType === 'girls' && applicantGender !== 'female') {
+          toast.error("Cannot assign a male applicant to a Girls hostel!");
+          return;
+        }
+        if (hostelType === 'boys' && applicantGender === 'female') {
+          toast.error("Cannot assign a female applicant to a Boys hostel!");
+          return;
+        }
+      }
+
       // Generate password
       const tempPassword = generatePassword();
+
+      // Get current admin's user ID for audit tracking
+      const { data: { session } } = await supabase.auth.getSession();
+      const adminUserId = session?.user?.id;
 
       // Create auth user via Edge Function (won't log out admin)
       const { data: createUserData, error: createUserError } = await supabase.functions.invoke("create-student-user", {
@@ -354,13 +391,29 @@ const StudentApplicants = () => {
           regNo: selectedApplicant.reg_no,
           hostelId: selectedHostelId,
           roomId: selectedRoomId,
+          gender: selectedApplicant.gender || "male",
+          adminUserId: adminUserId, // Pass admin ID for audit tracking
+          adminUserRole: 'Admin', // Pass role for audit display
         },
       });
 
-      if (createUserError) throw createUserError;
-      if (createUserData?.error) throw new Error(createUserData.error);
 
+
+      // Detailed error logging
+      if (createUserError) {
+        console.error("Edge Function Error:", createUserError);
+        console.error("Error details:", JSON.stringify(createUserError, null, 2));
+        throw new Error(`Edge Function Error: ${createUserError.message || JSON.stringify(createUserError)}`);
+      }
+
+      if (createUserData?.error) {
+        console.error("User creation error:", createUserData.error);
+        throw new Error(createUserData.error);
+      }
+
+      console.log("User created successfully:", createUserData);
       const userId = createUserData?.user?.id;
+
       if (!userId) throw new Error("Failed to create user account");
 
       // Ensure user_roles record exists
@@ -376,7 +429,8 @@ const StudentApplicants = () => {
         .eq("id", selectedApplicant.id);
 
       // Update/create student record with hostel and room
-      const { error: studentError } = await supabase
+      console.log("Upserting student with hostel_id:", selectedHostelId, "room_id:", selectedRoomId);
+      const { data: studentData, error: studentError } = await supabase
         .from("students")
         .upsert({
           user_id: userId,
@@ -392,11 +446,17 @@ const StudentApplicants = () => {
           hostel_category: selectedApplicant.hostel_category || "general",
           fee_amount: getFeeAmount(selectedApplicant.hostel_category || "general"),
           fee_paid: false,
-        }, { onConflict: 'user_id' });
+          gender: selectedApplicant.gender || "male",
+        }, { onConflict: 'user_id' })
+        .select();
 
       if (studentError) {
         console.error("Error upserting student:", studentError);
+        toast.error("Warning: Student record may not have been created properly");
+      } else {
+        console.log("Student upserted successfully:", studentData);
       }
+
 
       // Send email notification
       if (hostel && room) {
@@ -411,6 +471,7 @@ const StudentApplicants = () => {
       }
 
       toast.success("Student assigned successfully. Email sent with credentials.");
+
       setAssignDialogOpen(false);
       setSelectedApplicant(null);
       setSelectedHostelId("");
@@ -419,6 +480,8 @@ const StudentApplicants = () => {
     } catch (error: any) {
       console.error("Assign student error:", error);
       toast.error(error.message || "Error assigning student");
+    } finally {
+      setAssigning(false);
     }
   };
 
@@ -554,6 +617,7 @@ const StudentApplicants = () => {
       if (successCount > 0) {
         toast.success(`Successfully assigned ${successCount} students. Emails sent.`);
       }
+
       if (failCount > 0) {
         toast.error(`Failed to assign ${failCount} students`);
       }
@@ -583,6 +647,11 @@ const StudentApplicants = () => {
   // Select all visible
   const selectAllVisible = () => {
     const newSelection = new Set(selectedIds);
+    // If all are already selected, unselect them (from visible)
+    // Actually the user asked for a "Select All" and "Unselect All" button separately.
+    // But the toggle logic usually works like: if all visible are selected -> unselect all.
+    // However, I added distinct buttons in the UI for clarity.
+    // Here, let's just make this "Add all visible to selection"
     filteredApplicants.forEach((a) => newSelection.add(a.id));
     setSelectedIds(newSelection);
   };
@@ -607,14 +676,6 @@ const StudentApplicants = () => {
 
     return matchesSearch && matchesYear && matchesDepartment && matchesStream;
   });
-
-  // Group by year and department
-  const groupedByYear = filteredApplicants.reduce((acc, applicant) => {
-    const year = applicant.year;
-    if (!acc[year]) acc[year] = [];
-    acc[year].push(applicant);
-    return acc;
-  }, {} as Record<number, Applicant[]>);
 
   if (loading) {
     return (
@@ -655,9 +716,9 @@ const StudentApplicants = () => {
           <Button
             variant="outline"
             onClick={() => {
-              const csvContent = `reg_no,full_name,email,phone,department,stream,year,hostel_category
-245213001,Student Name,student@email.com,9876543210,Computer Science,Aided,1,general
-245213002,Another Student,another@email.com,9876543211,Electronics,Shift-I,2,delux`;
+              const csvContent = `reg_no,full_name,email,phone,department,stream,year,hostel_category,gender
+245213001,Student Name,student@email.com,9876543210,Computer Science,Aided,1,general,male
+245213002,Another Student,another@email.com,9876543211,Electronics,Shift-I,2,delux,female`;
               const blob = new Blob([csvContent], { type: 'text/csv' });
               const url = window.URL.createObjectURL(blob);
               const a = document.createElement('a');
@@ -750,145 +811,144 @@ const StudentApplicants = () => {
           </CardContent>
         </Card>
 
-        {/* Selection Controls */}
-        {filteredApplicants.length > 0 && (
-          <div className="flex items-center gap-4 mb-4">
+        {/* Selection Controls & Stats */}
+        <div className="flex flex-col md:flex-row justify-between items-center gap-4 mb-6">
+          <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={selectAllVisible}>
-              Select All Visible ({filteredApplicants.length})
+              <CheckSquare className="w-4 h-4 mr-2" />
+              Select All ({filteredApplicants.length})
             </Button>
             {selectedIds.size > 0 && (
-              <Button variant="ghost" size="sm" onClick={clearSelection}>
-                Clear Selection
+              <Button variant="ghost" size="sm" onClick={clearSelection} className="text-destructive hover:text-destructive">
+                Unselect All
               </Button>
             )}
-            <span className="text-sm text-muted-foreground">
+            <span className="text-sm text-muted-foreground ml-2">
               {selectedIds.size} selected
             </span>
           </div>
-        )}
 
-        {/* Stats */}
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Total Applicants</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-primary">{applicants.length}</div>
-            </CardContent>
-          </Card>
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Aided</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-blue-600">
-                {applicants.filter((a) => (a.stream || "Aided") === "Aided").length}
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Shift-I</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-orange-600">
-                {applicants.filter((a) => a.stream === "Shift-I").length}
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Shift-II</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-purple-600">
-                {applicants.filter((a) => a.stream === "Shift-II").length}
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Available Hostels</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-success">{hostels.length}</div>
-            </CardContent>
-          </Card>
+          <div className="flex flex-wrap gap-6 text-base font-medium text-foreground p-4 bg-muted/30 rounded-lg border">
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">Total:</span>
+              <span className="text-xl font-bold">{applicants.length}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">General:</span>
+              <span className="text-xl font-bold">{applicants.filter(a => (a.hostel_category || 'general').toLowerCase() === 'general').length}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">Deluxe:</span>
+              <span className="text-xl font-bold">{applicants.filter(a => {
+                const cat = (a.hostel_category || '').toLowerCase();
+                return cat === 'deluxe' || cat === 'delux';
+              }).length}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">International:</span>
+              <span className="text-xl font-bold">{applicants.filter(a => (a.hostel_category || '').toLowerCase() === 'international').length}</span>
+            </div>
+          </div>
         </div>
 
-        {/* Applicants List Grouped by Year */}
-        {Object.keys(groupedByYear).length === 0 ? (
-          <Card className="shadow-lg">
-            <CardContent className="py-12 text-center text-muted-foreground">
-              No pending applicants found
-            </CardContent>
-          </Card>
-        ) : (
-          Object.entries(groupedByYear)
-            .sort(([a], [b]) => parseInt(a) - parseInt(b))
-            .map(([year, yearApplicants]) => (
-              <Card key={year} className="shadow-lg mb-6">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    Year {year} Students
-                    <Badge variant="secondary">{yearApplicants.length} applicants</Badge>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {yearApplicants.map((applicant) => (
-                      <div
-                        key={applicant.id}
-                        className={`border rounded-lg p-4 hover:shadow-md transition-all ${selectedIds.has(applicant.id) ? "bg-primary/5 border-primary" : ""
-                          }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-4">
-                            <Checkbox
-                              checked={selectedIds.has(applicant.id)}
-                              onCheckedChange={() => toggleSelection(applicant.id)}
-                            />
-                            <div className="flex-1">
-                              <div className="flex items-center gap-3 mb-2 flex-wrap">
-                                <h3 className="font-semibold text-lg">{applicant.full_name}</h3>
-                                <Badge variant="outline">{applicant.reg_no}</Badge>
-                                <Badge className="bg-gradient-secondary">{applicant.department}</Badge>
-                                <Badge variant="secondary">{applicant.stream || "Aided"}</Badge>
-                                <Badge className={
-                                  applicant.hostel_category === "international" ? "bg-purple-600" :
-                                    applicant.hostel_category === "delux" ? "bg-amber-600" : "bg-blue-600"
-                                }>
-                                  {HOSTEL_CATEGORIES.find(c => c.value === applicant.hostel_category)?.label || "General"}
-                                </Badge>
-                                <span className="text-sm font-semibold text-green-700">
-                                  ₹{getFeeAmount(applicant.hostel_category || "general").toLocaleString('en-IN')}
-                                </span>
-                              </div>
-                              <div className="text-sm text-muted-foreground space-y-1">
-                                <p>📧 {applicant.email}</p>
-                                <p>📱 {applicant.phone}</p>
-                                <p>📅 Applied: {new Date(applicant.applied_at).toLocaleDateString()}</p>
-                              </div>
-                            </div>
-                          </div>
-                          <Button
-                            onClick={() => {
-                              setSelectedApplicant(applicant);
-                              setAssignDialogOpen(true);
-                            }}
-                          >
-                            <UserPlus className="w-4 h-4 mr-2" />
-                            Assign Hostel
-                          </Button>
+        {/* Applicants Table */}
+        <Card className="shadow-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[50px]">
+                    <Checkbox
+                      checked={filteredApplicants.length > 0 && filteredApplicants.every(a => selectedIds.has(a.id))}
+                      onCheckedChange={() => {
+                        const allVisibleSelected = filteredApplicants.length > 0 && filteredApplicants.every(a => selectedIds.has(a.id));
+                        if (allVisibleSelected) {
+                          const newSelection = new Set(selectedIds);
+                          filteredApplicants.forEach(a => newSelection.delete(a.id));
+                          setSelectedIds(newSelection);
+                        } else {
+                          selectAllVisible();
+                        }
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Student Details</TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Department & Year</TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Stream</TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Category</TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Gender</TableHead>
+                  <TableHead className="text-base font-semibold text-foreground">Contact</TableHead>
+                  <TableHead className="text-right text-base font-semibold text-foreground">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredApplicants.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} className="h-24 text-center text-lg">
+                      No applicants found.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredApplicants.map((applicant) => (
+                    <TableRow
+                      key={applicant.id}
+                      className={selectedIds.has(applicant.id) ? "bg-muted/50" : ""}
+                    >
+                      <TableCell>
+                        <Checkbox
+                          checked={selectedIds.has(applicant.id)}
+                          onCheckedChange={() => toggleSelection(applicant.id)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <div className="text-base font-medium">{applicant.full_name}</div>
+                        <div className="text-sm text-muted-foreground">{applicant.reg_no}</div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="text-base">{applicant.department}</div>
+                        <div className="text-sm text-muted-foreground">Year {applicant.year}</div>
+                      </TableCell>
+                      <TableCell className="text-base">
+                        {applicant.stream || "Aided"}
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-base capitalize">
+                          {HOSTEL_CATEGORIES.find(c => c.value === (applicant.hostel_category.toLowerCase() === 'delux' ? 'deluxe' : applicant.hostel_category.toLowerCase()))?.label || applicant.hostel_category || "General"}
+                        </span>
+                        <div className="text-sm text-muted-foreground">
+                          ₹{getFeeAmount(applicant.hostel_category || "general").toLocaleString('en-IN')}
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            ))
-        )}
+                      </TableCell>
+                      <TableCell className="text-base capitalize">
+                        {applicant.gender}
+                      </TableCell>
+                      <TableCell>
+                        <div className="text-sm">{applicant.email}</div>
+                        <div className="text-sm text-muted-foreground">{applicant.phone}</div>
+                        <div className="text-xs text-muted-foreground mt-1">
+                          Applied: {new Date(applicant.applied_at).toLocaleDateString()}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSelectedApplicant(applicant);
+                            setAssignDialogOpen(true);
+                          }}
+                        >
+                          <UserPlus className="w-4 h-4 mr-2" />
+                          Assign
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </Card>
 
         {/* Add Applicant Dialog */}
         <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
@@ -898,7 +958,7 @@ const StudentApplicants = () => {
               <DialogDescription>Enter student application details</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleAddApplicant} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Registration Number</Label>
                   <Input
@@ -932,6 +992,7 @@ const StudentApplicants = () => {
                     required
                   />
                 </div>
+
                 <div className="space-y-2">
                   <Label>Department</Label>
                   <Select
@@ -950,6 +1011,7 @@ const StudentApplicants = () => {
                     </SelectContent>
                   </Select>
                 </div>
+
                 <div className="space-y-2">
                   <Label>Stream</Label>
                   <Select
@@ -968,6 +1030,7 @@ const StudentApplicants = () => {
                     </SelectContent>
                   </Select>
                 </div>
+
                 <div className="space-y-2">
                   <Label>Year</Label>
                   <Select
@@ -985,28 +1048,46 @@ const StudentApplicants = () => {
                     </SelectContent>
                   </Select>
                 </div>
-              </div>
-              <div className="space-y-2">
-                <Label>Hostel Category</Label>
-                <Select
-                  value={newApplicant.hostel_category}
-                  onValueChange={(value) => setNewApplicant({ ...newApplicant, hostel_category: value })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {HOSTEL_CATEGORIES.map((cat) => (
-                      <SelectItem key={cat.value} value={cat.value}>
-                        {cat.label} - ₹{cat.amount.toLocaleString('en-IN')}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                  <p className="text-sm text-amber-800 font-medium">
-                    💰 Fee Amount: ₹{getFeeAmount(newApplicant.hostel_category).toLocaleString('en-IN')}
-                  </p>
+
+                <div className="space-y-2">
+                  <Label>Gender</Label>
+                  <Select
+                    value={newApplicant.gender}
+                    onValueChange={(value) => setNewApplicant({ ...newApplicant, gender: value })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select Gender" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="male">Male</SelectItem>
+                      <SelectItem value="female">Female</SelectItem>
+                      <SelectItem value="other">Other</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2 md:col-span-2">
+                  <Label>Hostel Category</Label>
+                  <Select
+                    value={newApplicant.hostel_category}
+                    onValueChange={(value) => setNewApplicant({ ...newApplicant, hostel_category: value })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {HOSTEL_CATEGORIES.map((cat) => (
+                        <SelectItem key={cat.value} value={cat.value}>
+                          {cat.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                    <p className="text-sm text-amber-800 font-medium">
+                      💰 Fee Amount: ₹{getFeeAmount(newApplicant.hostel_category).toLocaleString('en-IN')}
+                    </p>
+                  </div>
                 </div>
               </div>
               <div className="flex justify-end gap-2">
@@ -1037,7 +1118,7 @@ const StudentApplicants = () => {
                 </p>
               </div>
               <div className="space-y-2">
-                <Label>Select Hostel</Label>
+                <Label>Select Hostel <span className="text-xs text-muted-foreground ml-1">(Showing {selectedApplicant?.hostel_category || 'general'} hostels)</span></Label>
                 <Select
                   value={selectedHostelId}
                   onValueChange={(value) => {
@@ -1050,11 +1131,40 @@ const StudentApplicants = () => {
                     <SelectValue placeholder="Choose a hostel" />
                   </SelectTrigger>
                   <SelectContent>
-                    {hostels.map((hostel) => (
-                      <SelectItem key={hostel.id} value={hostel.id}>
-                        {hostel.name} (Capacity: {hostel.capacity})
-                      </SelectItem>
-                    ))}
+                    {/* Show matching category hostels first */}
+                    {hostels
+                      .filter(h => {
+                        const applicantCat = (selectedApplicant?.hostel_category || 'general').toLowerCase();
+                        const normalizedApplicantCat = applicantCat === 'delux' ? 'deluxe' : applicantCat;
+                        return h.category === normalizedApplicantCat;
+                      })
+                      .map((hostel) => (
+                        <SelectItem key={hostel.id} value={hostel.id}>
+                          ✓ {hostel.name} ({hostel.category})
+                        </SelectItem>
+                      ))}
+                    {/* Add separator if there are non-matching hostels */}
+                    {hostels.some(h => {
+                      const applicantCat = (selectedApplicant?.hostel_category || 'general').toLowerCase();
+                      const normalizedApplicantCat = applicantCat === 'delux' ? 'deluxe' : applicantCat;
+                      return h.category !== normalizedApplicantCat;
+                    }) && (
+                        <SelectItem value="__separator__" disabled className="text-xs text-muted-foreground">
+                          ── Other hostels (category mismatch) ──
+                        </SelectItem>
+                      )}
+                    {/* Show other hostels */}
+                    {hostels
+                      .filter(h => {
+                        const applicantCat = (selectedApplicant?.hostel_category || 'general').toLowerCase();
+                        const normalizedApplicantCat = applicantCat === 'delux' ? 'deluxe' : applicantCat;
+                        return h.category !== normalizedApplicantCat;
+                      })
+                      .map((hostel) => (
+                        <SelectItem key={hostel.id} value={hostel.id} className="text-muted-foreground">
+                          {hostel.name} ({hostel.category})
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -1090,9 +1200,18 @@ const StudentApplicants = () => {
                 <Button variant="outline" onClick={() => setAssignDialogOpen(false)}>
                   Cancel
                 </Button>
-                <Button onClick={handleAssignHostel} disabled={!selectedHostelId || !selectedRoomId}>
-                  <Home className="w-4 h-4 mr-2" />
-                  Assign to Hostel
+                <Button onClick={handleAssignHostel} disabled={!selectedHostelId || !selectedRoomId || assigning}>
+                  {assigning ? (
+                    <>
+                      <span className="animate-spin mr-2">⏳</span>
+                      Assigning...
+                    </>
+                  ) : (
+                    <>
+                      <Home className="w-4 h-4 mr-2" />
+                      Assign to Hostel
+                    </>
+                  )}
                 </Button>
               </div>
             </div>

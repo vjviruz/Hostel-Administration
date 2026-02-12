@@ -2,12 +2,12 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { FileText, Check, X, Clock } from "lucide-react";
+import { FileText, Check, X, Clock, TrendingUp, Calendar, Users, BarChart3, CheckCircle, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { format } from "date-fns";
+import { Button } from "@/components/ui/button";
+import { format, subDays, startOfMonth, endOfMonth, isWithinInterval } from "date-fns";
 
 interface Leave {
   id: string;
@@ -27,7 +27,7 @@ const Leaves = () => {
   const navigate = useNavigate();
   const [leaves, setLeaves] = useState<Leave[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<"all" | "pending" | "approved" | "rejected">("pending");
+  const [userRole, setUserRole] = useState<string | null>(null);
 
   useEffect(() => {
     checkAuth();
@@ -45,6 +45,11 @@ const Leaves = () => {
       .select("role")
       .eq("user_id", session.user.id);
 
+    // Get the first role (assuming single role for now, or prioritize warden for this view if both)
+    // Actually, let's just use the first role found.
+    const role = roles?.[0]?.role;
+    setUserRole(role || null);
+
     const isAdminOrWarden = roles?.some((r) => r.role === "admin" || r.role === "warden");
     if (!isAdminOrWarden) {
       navigate("/dashboard");
@@ -53,10 +58,6 @@ const Leaves = () => {
 
     fetchLeaves();
   };
-
-  useEffect(() => {
-    checkAuth();
-  }, []);
 
   const fetchLeaves = async () => {
     try {
@@ -77,56 +78,58 @@ const Leaves = () => {
     }
   };
 
-  const handleApprove = async (leaveId: string) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
+  const handleLeaveAction = async (leaveId: string, action: 'approved' | 'rejected' | 'pending') => {
+    // Optimistic update - update UI immediately for fast response
+    const previousLeaves = [...leaves];
+    setLeaves(leaves.map(leave =>
+      leave.id === leaveId
+        ? { ...leave, status: action, reviewed_at: new Date().toISOString() }
+        : leave
+    ));
 
+    try {
       const { error } = await supabase
         .from("leaves")
         .update({
-          status: "approved",
-          reviewed_by: user.id,
-          reviewed_at: new Date().toISOString(),
+          status: action,
+          reviewed_at: action === 'pending' ? null : new Date().toISOString()
         })
         .eq("id", leaveId);
 
       if (error) throw error;
 
-      toast.success("Leave approved");
-      fetchLeaves();
+      toast.success(`Leave ${action === 'pending' ? 'reverted to pending' : action}`);
     } catch (error: any) {
-      toast.error(error.message || "Error approving leave");
+      // Revert on error
+      setLeaves(previousLeaves);
+      toast.error(`Error: ${error.message}`);
     }
   };
 
-  const handleReject = async (leaveId: string) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
+  // Analytics calculations
+  const totalLeaves = leaves.length;
+  const pendingLeaves = leaves.filter(l => l.status === "pending").length;
+  const approvedLeaves = leaves.filter(l => l.status === "approved").length;
+  const rejectedLeaves = leaves.filter(l => l.status === "rejected").length;
 
-      const { error } = await supabase
-        .from("leaves")
-        .update({
-          status: "rejected",
-          reviewed_by: user.id,
-          reviewed_at: new Date().toISOString(),
-        })
-        .eq("id", leaveId);
+  // This month's leaves
+  const thisMonthStart = startOfMonth(new Date());
+  const thisMonthEnd = endOfMonth(new Date());
+  const thisMonthLeaves = leaves.filter(l =>
+    isWithinInterval(new Date(l.created_at), { start: thisMonthStart, end: thisMonthEnd })
+  ).length;
 
-      if (error) throw error;
+  // Last 7 days
+  const last7Days = leaves.filter(l =>
+    new Date(l.created_at) >= subDays(new Date(), 7)
+  ).length;
 
-      toast.success("Leave rejected");
-      fetchLeaves();
-    } catch (error: any) {
-      toast.error(error.message || "Error rejecting leave");
-    }
-  };
+  // Approval rate
+  const processedLeaves = approvedLeaves + rejectedLeaves;
+  const approvalRate = processedLeaves > 0 ? Math.round((approvedLeaves / processedLeaves) * 100) : 0;
 
-  const filteredLeaves = leaves.filter((leave) => {
-    if (filter === "all") return true;
-    return leave.status === filter;
-  });
+  // Recent leaves (last 10)
+  const recentLeaves = leaves.slice(0, 10);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -147,7 +150,7 @@ const Leaves = () => {
         <div className="flex items-center justify-center min-h-[60vh]">
           <div className="text-center">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto"></div>
-            <p className="mt-4 text-muted-foreground">Loading leaves...</p>
+            <p className="mt-4 text-muted-foreground">Loading analytics...</p>
           </div>
         </div>
       </Layout>
@@ -159,106 +162,206 @@ const Leaves = () => {
       <div className="container mx-auto px-4 py-8">
         <div className="mb-8">
           <h1 className="text-3xl font-bold mb-2 flex items-center gap-2">
-            <FileText className="w-8 h-8 text-primary" />
-            Leave Management
+            {userRole === 'admin' ? (
+              <>
+                <BarChart3 className="w-8 h-8 text-primary" />
+                Leave Analytics
+              </>
+            ) : (
+              <>
+                <FileText className="w-8 h-8 text-primary" />
+                Leave Management
+              </>
+            )}
           </h1>
-          <p className="text-muted-foreground">Review and manage leave requests</p>
+          <p className="text-muted-foreground">
+            {userRole === 'admin'
+              ? "Overview of student leave requests and trends"
+              : "Review and manage student leave applications"}
+          </p>
         </div>
 
-        {/* Filter Tabs */}
-        <div className="flex gap-2 mb-6">
-          <Button
-            variant={filter === "pending" ? "default" : "outline"}
-            onClick={() => setFilter("pending")}
-          >
-            Pending ({leaves.filter(l => l.status === "pending").length})
-          </Button>
-          <Button
-            variant={filter === "approved" ? "default" : "outline"}
-            onClick={() => setFilter("approved")}
-          >
-            Approved ({leaves.filter(l => l.status === "approved").length})
-          </Button>
-          <Button
-            variant={filter === "rejected" ? "default" : "outline"}
-            onClick={() => setFilter("rejected")}
-          >
-            Rejected ({leaves.filter(l => l.status === "rejected").length})
-          </Button>
-          <Button
-            variant={filter === "all" ? "default" : "outline"}
-            onClick={() => setFilter("all")}
-          >
-            All ({leaves.length})
-          </Button>
-        </div>
+        {/* Stats Cards - Admin Only */}
+        {userRole === 'admin' && (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+              <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
+                <CardContent className="pt-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium text-blue-600">Total Requests</p>
+                      <p className="text-3xl font-bold text-blue-700">{totalLeaves}</p>
+                    </div>
+                    <FileText className="w-10 h-10 text-blue-500 opacity-50" />
+                  </div>
+                </CardContent>
+              </Card>
 
-        {/* Leaves List */}
-        <Card className="shadow-lg">
-          <CardHeader>
-            <CardTitle>Leave Requests</CardTitle>
-            <CardDescription>Review and respond to student leave requests</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-4">
-              {filteredLeaves.length === 0 ? (
-                <div className="text-center py-8 text-muted-foreground">
-                  No leave requests found
-                </div>
-              ) : (
-                filteredLeaves.map((leave) => (
-                  <div
-                    key={leave.id}
-                    className="border rounded-lg p-4 hover:shadow-md transition-all"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-3 mb-2">
-                          <h3 className="font-semibold">{leave.students.full_name}</h3>
-                          <Badge variant="outline">{leave.students.reg_no}</Badge>
-                          {getStatusBadge(leave.status)}
-                        </div>
-                        <div className="text-sm text-muted-foreground space-y-2">
-                          <p className="font-medium">
-                            📅 {format(new Date(leave.from_date), "MMM dd, yyyy")} -{" "}
-                            {format(new Date(leave.to_date), "MMM dd, yyyy")}
-                          </p>
-                          <p>📝 Reason: {leave.reason}</p>
-                          <p className="text-xs">
-                            Applied on {format(new Date(leave.created_at), "MMM dd, yyyy 'at' hh:mm a")}
-                          </p>
-                          {leave.reviewed_at && (
-                            <p className="text-xs text-success">
-                              Reviewed on {format(new Date(leave.reviewed_at), "MMM dd, yyyy 'at' hh:mm a")}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      {leave.status === "pending" && (
-                        <div className="flex gap-2">
-                          <Button
-                            onClick={() => handleApprove(leave.id)}
-                            size="sm"
-                            className="bg-success hover:bg-success/90"
-                          >
-                            <Check className="w-4 h-4 mr-1" />
-                            Approve
-                          </Button>
-                          <Button
-                            onClick={() => handleReject(leave.id)}
-                            size="sm"
-                            variant="destructive"
-                          >
-                            <X className="w-4 h-4 mr-1" />
-                            Reject
-                          </Button>
-                        </div>
-                      )}
+              <Card className="bg-gradient-to-br from-amber-50 to-amber-100 border-amber-200">
+                <CardContent className="pt-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium text-amber-600">Pending</p>
+                      <p className="text-3xl font-bold text-amber-700">{pendingLeaves}</p>
+                    </div>
+                    <Clock className="w-10 h-10 text-amber-500 opacity-50" />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card className="bg-gradient-to-br from-green-50 to-green-100 border-green-200">
+                <CardContent className="pt-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium text-green-600">Approved</p>
+                      <p className="text-3xl font-bold text-green-700">{approvedLeaves}</p>
+                    </div>
+                    <Check className="w-10 h-10 text-green-500 opacity-50" />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card className="bg-gradient-to-br from-red-50 to-red-100 border-red-200">
+                <CardContent className="pt-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium text-red-600">Rejected</p>
+                      <p className="text-3xl font-bold text-red-700">{rejectedLeaves}</p>
+                    </div>
+                    <X className="w-10 h-10 text-red-500 opacity-50" />
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Secondary Stats */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+              <Card>
+                <CardContent className="pt-6">
+                  <div className="flex items-center gap-4">
+                    <div className="w-12 h-12 rounded-full bg-purple-100 flex items-center justify-center">
+                      <Calendar className="w-6 h-6 text-purple-600" />
+                    </div>
+                    <div>
+                      <p className="text-sm text-muted-foreground">This Month</p>
+                      <p className="text-2xl font-bold">{thisMonthLeaves}</p>
                     </div>
                   </div>
-                ))
-              )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardContent className="pt-6">
+                  <div className="flex items-center gap-4">
+                    <div className="w-12 h-12 rounded-full bg-indigo-100 flex items-center justify-center">
+                      <TrendingUp className="w-6 h-6 text-indigo-600" />
+                    </div>
+                    <div>
+                      <p className="text-sm text-muted-foreground">Last 7 Days</p>
+                      <p className="text-2xl font-bold">{last7Days}</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardContent className="pt-6">
+                  <div className="flex items-center gap-4">
+                    <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center">
+                      <Users className="w-6 h-6 text-emerald-600" />
+                    </div>
+                    <div>
+                      <p className="text-sm text-muted-foreground">Approval Rate</p>
+                      <p className="text-2xl font-bold">{approvalRate}%</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
             </div>
+          </>
+        )}
+
+        {/* Recent Leaves Table */}
+        <Card className="shadow-lg">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <FileText className="w-5 h-5" />
+              Recent Leave Requests
+            </CardTitle>
+            <CardDescription>Last 10 leave requests from students</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {recentLeaves.length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground">
+                No leave requests found
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b text-left">
+                      <th className="pb-3 font-medium">Student</th>
+                      <th className="pb-3 font-medium">Reg No</th>
+                      <th className="pb-3 font-medium">Duration</th>
+                      <th className="pb-3 font-medium">Status</th>
+                      <th className="pb-3 font-medium">Applied</th>
+                      {userRole === 'warden' && <th className="pb-3 font-medium">Actions</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentLeaves.map((leave) => (
+                      <tr key={leave.id} className="border-b last:border-0">
+                        <td className="py-3 font-medium">{leave.students.full_name}</td>
+                        <td className="py-3 text-muted-foreground">{leave.students.reg_no}</td>
+                        <td className="py-3 text-sm">
+                          {format(new Date(leave.from_date), "MMM dd")} - {format(new Date(leave.to_date), "MMM dd")}
+                        </td>
+                        <td className="py-3">{getStatusBadge(leave.status)}</td>
+                        <td className="py-3 text-sm text-muted-foreground">
+                          {format(new Date(leave.created_at), "MMM dd, yyyy")}
+                        </td>
+                        {userRole === 'warden' && (
+                          <td className="py-3">
+                            {leave.status === 'pending' ? (
+                              <div className="flex gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-green-600 hover:text-green-700 hover:bg-green-50 border-green-200"
+                                  onClick={() => handleLeaveAction(leave.id, 'approved')}
+                                >
+                                  <CheckCircle className="w-4 h-4 mr-1" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                  onClick={() => handleLeaveAction(leave.id, 'rejected')}
+                                >
+                                  <XCircle className="w-4 h-4 mr-1" />
+                                  Reject
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-foreground"
+                                onClick={() => handleLeaveAction(leave.id, 'pending')}
+                              >
+                                <Clock className="w-4 h-4 mr-1" />
+                                Revert
+                              </Button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

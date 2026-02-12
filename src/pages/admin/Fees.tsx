@@ -14,6 +14,12 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { format } from "date-fns";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from "@/components/ui/pagination";
+import { Search, Filter, Download } from "lucide-react";
+import { useReactToPrint } from "react-to-print";
+import { useRef } from "react";
+import { FeeReceipt } from "@/components/FeeReceipt";
 
 interface Fee {
   id: string;
@@ -25,6 +31,10 @@ interface Fee {
   students: {
     full_name: string;
     reg_no: string;
+    hostel_id?: string;
+    hostels?: {
+      name: string;
+    };
   };
 }
 
@@ -32,7 +42,15 @@ interface Student {
   id: string;
   full_name: string;
   reg_no: string;
+  hostel_id?: string;
 }
+
+// Hostel category fee amounts
+const CATEGORY_FEES = [
+  { value: "general", label: "General Hostel", amount: 50000 },
+  { value: "deluxe", label: "Deluxe Hostel", amount: 75000 },
+  { value: "international", label: "International Hostel", amount: 125000 },
+];
 
 const Fees = () => {
   const navigate = useNavigate();
@@ -43,20 +61,61 @@ const Fees = () => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedFee, setSelectedFee] = useState<Fee | null>(null);
   const [loading, setLoading] = useState(true);
-  
+
+  // Search & Filter State
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "paid" | "pending">("all");
+  const [hostelFilter, setHostelFilter] = useState<string>("all");
+  const [hostels, setHostels] = useState<{ id: string; name: string }[]>([]);
+
+  // Pagination State
+  const [currentPage, setCurrentPage] = useState(1);
+  const itemsPerPage = 10;
+
   const [newFee, setNewFee] = useState({
     student_id: "",
     amount: "",
     due_date: "",
     description: "",
     assign_to_all: false,
+    assign_category: "", // general, deluxe, international
   });
+
+  const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
+  const [feeToAction, setFeeToAction] = useState<Fee | null>(null);
+  const [actionType, setActionType] = useState<'pay' | 'unpay'>('pay');
 
   const [editFee, setEditFee] = useState({
     amount: "",
     due_date: "",
     description: "",
   });
+
+  const [receiptData, setReceiptData] = useState<any>(null);
+  const receiptRef = useRef<HTMLDivElement>(null);
+
+  const handlePrint = useReactToPrint({
+    contentRef: receiptRef,
+  });
+
+  const handleDownloadReceipt = (fee: Fee) => {
+    setReceiptData({
+      id: fee.id,
+      amount: fee.amount,
+      description: fee.description,
+      paid_at: fee.paid_at,
+      student: {
+        name: fee.students.full_name,
+        reg_no: fee.students.reg_no,
+        hostel: fee.students.hostels?.name,
+        room: "N/A" // Room data is not directly in the fee object join currently, would need extra fetch or just N/A
+      }
+    });
+    // We need a slight delay to allow state to update before printing
+    setTimeout(() => {
+      handlePrint();
+    }, 100);
+  };
 
   useEffect(() => {
     checkAuth();
@@ -82,6 +141,7 @@ const Fees = () => {
 
     fetchFees();
     fetchStudents();
+    fetchHostels();
   };
 
   useEffect(() => {
@@ -94,7 +154,12 @@ const Fees = () => {
         .from("fees")
         .select(`
           *,
-          students (full_name, reg_no)
+          students (
+            full_name,
+            reg_no,
+            hostel_id,
+            hostels (name)
+          )
         `)
         .order("due_date", { ascending: true });
 
@@ -104,6 +169,20 @@ const Fees = () => {
       toast.error("Error fetching fees");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchHostels = async () => {
+    try {
+      const { data, error } = await supabase
+        .from("hostels")
+        .select("id, name")
+        .order("name");
+
+      if (error) throw error;
+      setHostels(data || []);
+    } catch (error) {
+      console.error("Error fetching hostels:", error);
     }
   };
 
@@ -119,7 +198,7 @@ const Fees = () => {
 
       const { data, error } = await supabase
         .from("students")
-        .select("id, full_name, reg_no")
+        .select("id, full_name, reg_no, hostel_id")
         .in("user_id", studentUserIds)
         .order("full_name");
 
@@ -147,6 +226,35 @@ const Fees = () => {
         const { error } = await supabase.from("fees").insert(feeRecords);
         if (error) throw error;
         toast.success(`Fee added to all ${students.length} students successfully`);
+      } else if (newFee.assign_category) {
+        // Assign fee by hostel category
+        // First get students in hostels with matching category
+        // @ts-expect-error - Supabase type inference issue
+        const hostelResult = await supabase
+          .from("hostels")
+          .select("id")
+          .eq("category", newFee.assign_category);
+
+        const matchingHostels = hostelResult.data as { id: string }[] | null;
+        const hostelIds = matchingHostels?.map(h => h.id) || [];
+        const categoryStudents = students.filter(s => s.hostel_id && hostelIds.includes(s.hostel_id));
+
+        if (categoryStudents.length === 0) {
+          toast.error(`No students found in ${newFee.assign_category} hostels`);
+          return;
+        }
+
+        const feeRecords = categoryStudents.map(student => ({
+          student_id: student.id,
+          amount: parseFloat(newFee.amount),
+          due_date: newFee.due_date,
+          description: newFee.description,
+          paid: false,
+        }));
+
+        const { error } = await supabase.from("fees").insert(feeRecords);
+        if (error) throw error;
+        toast.success(`Fee added to ${categoryStudents.length} students in ${newFee.assign_category} hostels`);
       } else {
         // Assign fee to single student
         const { error } = await supabase.from("fees").insert([
@@ -164,26 +272,50 @@ const Fees = () => {
       }
 
       setAddFeeDialogOpen(false);
-      setNewFee({ student_id: "", amount: "", due_date: "", description: "", assign_to_all: false });
+      setNewFee({ student_id: "", amount: "", due_date: "", description: "", assign_to_all: false, assign_category: "" });
       fetchFees();
     } catch (error: any) {
       toast.error(error.message || "Error adding fee");
     }
   };
 
-  const handleMarkPaid = async (feeId: string) => {
+  const handleMarkPaid = (fee: Fee) => {
+    setFeeToAction(fee);
+    setActionType('pay');
+    setConfirmDialogOpen(true);
+  };
+
+  const handleMarkUnpaid = (fee: Fee) => {
+    setFeeToAction(fee);
+    setActionType('unpay');
+    setConfirmDialogOpen(true);
+  };
+
+  const confirmAction = async () => {
+    if (!feeToAction) return;
+
     try {
-      const { error } = await supabase
-        .from("fees")
-        .update({ paid: true, paid_at: new Date().toISOString() })
-        .eq("id", feeId);
-
-      if (error) throw error;
-
-      toast.success("Fee marked as paid");
+      if (actionType === 'pay') {
+        const { error } = await supabase
+          .from("fees")
+          .update({ paid: true, paid_at: new Date().toISOString() })
+          .eq("id", feeToAction.id);
+        if (error) throw error;
+        toast.success("Fee marked as paid");
+      } else {
+        const { error } = await supabase
+          .from("fees")
+          .update({ paid: false, paid_at: null })
+          .eq("id", feeToAction.id);
+        if (error) throw error;
+        toast.success("Payment undone - fee is now pending");
+      }
       fetchFees();
     } catch (error: any) {
       toast.error(error.message || "Error updating fee");
+    } finally {
+      setConfirmDialogOpen(false);
+      setFeeToAction(null);
     }
   };
 
@@ -255,6 +387,35 @@ const Fees = () => {
     .filter(f => f.paid)
     .reduce((sum, f) => sum + parseFloat(f.amount.toString()), 0);
 
+  // Filter Logic
+  const filteredFees = fees.filter(fee => {
+    const matchesSearch =
+      fee.students.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      fee.students.reg_no.toLowerCase().includes(searchQuery.toLowerCase());
+
+    const matchesStatus =
+      statusFilter === "all" ||
+      (statusFilter === "paid" && fee.paid) ||
+      (statusFilter === "pending" && !fee.paid);
+
+    const matchesHostel =
+      hostelFilter === "all" ||
+      fee.students.hostel_id === hostelFilter;
+
+    return matchesSearch && matchesStatus && matchesHostel;
+  });
+
+  // Pagination Logic
+  const totalPages = Math.ceil(filteredFees.length / itemsPerPage);
+  const currentFees = filteredFees.slice(
+    (currentPage - 1) * itemsPerPage,
+    currentPage * itemsPerPage
+  );
+
+  const handlePageChange = (page: number) => {
+    setCurrentPage(page);
+  };
+
   if (loading) {
     return (
       <Layout>
@@ -318,82 +479,208 @@ const Fees = () => {
         </div>
 
         {/* Fees List */}
+        {/* Filters and Search */}
+        <Card className="mb-6 shadow-sm">
+          <CardContent className="pt-6">
+            <div className="flex flex-col md:flex-row gap-4">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4" />
+                <Input
+                  placeholder="Search student name or reg no..."
+                  value={searchQuery}
+                  onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                  className="pl-10"
+                />
+              </div>
+              <div className="w-full md:w-48">
+                <Select value={statusFilter} onValueChange={(v: any) => { setStatusFilter(v); setCurrentPage(1); }}>
+                  <SelectTrigger>
+                    <Filter className="w-4 h-4 mr-2" />
+                    <SelectValue placeholder="Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Status</SelectItem>
+                    <SelectItem value="paid">Paid</SelectItem>
+                    <SelectItem value="pending">Pending</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="w-full md:w-64">
+                <Select value={hostelFilter} onValueChange={(v) => { setHostelFilter(v); setCurrentPage(1); }}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Filter by Hostel" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Hostels</SelectItem>
+                    {hostels.map((h) => (
+                      <SelectItem key={h.id} value={h.id}>{h.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Fees Table */}
         <Card className="shadow-lg">
           <CardHeader>
             <CardTitle>All Fees</CardTitle>
-            <CardDescription>View and manage fee records</CardDescription>
+            <CardDescription>
+              Showing {filteredFees.length} records
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="space-y-4">
-              {fees.length === 0 ? (
-                <div className="text-center py-8 text-muted-foreground">
-                  No fees recorded
+            {filteredFees.length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground">
+                No fee records found matching your filters
+              </div>
+            ) : (
+              <>
+                <div className="rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Student</TableHead>
+                        <TableHead>Hostel</TableHead>
+                        <TableHead>Amount</TableHead>
+                        <TableHead>Due Date</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {currentFees.map((fee) => (
+                        <TableRow key={fee.id}>
+                          <TableCell>
+                            <div>
+                              <p className="font-medium">{fee.students.full_name}</p>
+                              <p className="text-xs text-muted-foreground">{fee.students.reg_no}</p>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            {fee.students.hostels?.name || "-"}
+                          </TableCell>
+                          <TableCell>
+                            ₹{parseFloat(fee.amount.toString()).toFixed(2)}
+                            {fee.description && (
+                              <p className="text-xs text-muted-foreground truncate max-w-[150px]">{fee.description}</p>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {format(new Date(fee.due_date), "MMM dd, yyyy")}
+                          </TableCell>
+                          <TableCell>
+                            {fee.paid ? (
+                              <Badge className="bg-success hover:bg-success/90">
+                                <Check className="w-3 h-3 mr-1" /> Paid
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-warning hover:bg-warning/90 text-warning-foreground">Pending</Badge>
+                            )}
+                            {fee.paid && fee.paid_at && (
+                              <p className="text-xs text-muted-foreground mt-1">
+                                {format(new Date(fee.paid_at), "dd/MM/yy")}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              {!fee.paid ? (
+                                <>
+                                  <Button
+                                    onClick={() => handleMarkPaid(fee)}
+                                    variant="ghost"
+                                    size="sm"
+                                    className="text-success hover:text-success hover:bg-success/10 h-8 w-8 p-0"
+                                    title="Mark Paid"
+                                  >
+                                    <Check className="w-4 h-4" />
+                                  </Button>
+                                  <Button
+                                    onClick={() => handleEditClick(fee)}
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 w-8 p-0"
+                                    title="Edit"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </Button>
+                                </>
+                              ) : (
+                                <Button
+                                  onClick={() => handleMarkUnpaid(fee)}
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-orange-600 hover:text-orange-700 hover:bg-orange-50 h-8 px-2"
+                                >
+                                  Undo
+                                </Button>
+                              )}
+                              <Button
+                                onClick={() => handleDeleteClick(fee)}
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10 h-8 w-8 p-0"
+                                title="Delete"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </Button>
+                              {fee.paid && (
+                                <Button
+                                  onClick={() => handleDownloadReceipt(fee)}
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-primary hover:text-primary hover:bg-primary/10 h-8 w-8 p-0"
+                                  title="Download Receipt"
+                                >
+                                  <Download className="w-4 h-4" />
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 </div>
-              ) : (
-                fees.map((fee) => (
-                  <div
-                    key={fee.id}
-                    className="border rounded-lg p-4 hover:shadow-md transition-all"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-3 mb-2">
-                          <h3 className="font-semibold">{fee.students.full_name}</h3>
-                          <Badge variant="outline">{fee.students.reg_no}</Badge>
-                          {fee.paid ? (
-                            <Badge className="bg-success">
-                              <Check className="w-3 h-3 mr-1" />
-                              Paid
-                            </Badge>
-                          ) : (
-                            <Badge className="bg-warning">Pending</Badge>
-                          )}
-                        </div>
-                        <div className="text-sm text-muted-foreground space-y-1">
-                          <p>💰 Amount: ₹{parseFloat(fee.amount.toString()).toFixed(2)}</p>
-                          <p>📅 Due Date: {format(new Date(fee.due_date), "MMM dd, yyyy")}</p>
-                          {fee.description && <p>📝 {fee.description}</p>}
-                          {fee.paid && fee.paid_at && (
-                            <p className="text-success">
-                              ✓ Paid on {format(new Date(fee.paid_at), "MMM dd, yyyy")}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex gap-2">
-                        {!fee.paid && (
-                          <>
-                            <Button
-                              onClick={() => handleMarkPaid(fee.id)}
-                              variant="outline"
-                              className="bg-success/10 hover:bg-success/20"
+
+                {/* Pagination */}
+                {totalPages > 1 && (
+                  <div className="mt-4">
+                    <Pagination>
+                      <PaginationContent>
+                        <PaginationItem>
+                          <PaginationPrevious
+                            onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
+                            className={currentPage === 1 ? "pointer-events-none opacity-50" : "cursor-pointer"}
+                          />
+                        </PaginationItem>
+
+                        {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
+                          <PaginationItem key={page}>
+                            <PaginationLink
+                              isActive={page === currentPage}
+                              onClick={() => handlePageChange(page)}
+                              className="cursor-pointer"
                             >
-                              <Check className="w-4 h-4 mr-2" />
-                              Mark Paid
-                            </Button>
-                            <Button
-                              onClick={() => handleEditClick(fee)}
-                              variant="outline"
-                              size="icon"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          onClick={() => handleDeleteClick(fee)}
-                          variant="outline"
-                          size="icon"
-                          className="text-destructive hover:bg-destructive/10"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
-                      </div>
-                    </div>
+                              {page}
+                            </PaginationLink>
+                          </PaginationItem>
+                        ))}
+
+                        <PaginationItem>
+                          <PaginationNext
+                            onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
+                            className={currentPage === totalPages ? "pointer-events-none opacity-50" : "cursor-pointer"}
+                          />
+                        </PaginationItem>
+                      </PaginationContent>
+                    </Pagination>
                   </div>
-                ))
-              )}
-            </div>
+                )}
+              </>
+            )}
           </CardContent>
         </Card>
 
@@ -408,22 +695,44 @@ const Fees = () => {
               <div className="space-y-2">
                 <Label>Assign To</Label>
                 <Select
-                  value={newFee.assign_to_all ? "all" : newFee.student_id}
+                  value={newFee.assign_to_all ? "all" : (newFee.assign_category ? `category-${newFee.assign_category}` : newFee.student_id)}
                   onValueChange={(value) => {
                     if (value === "all") {
-                      setNewFee({ ...newFee, assign_to_all: true, student_id: "" });
+                      setNewFee({ ...newFee, assign_to_all: true, assign_category: "", student_id: "" });
+                    } else if (value.startsWith("category-")) {
+                      const category = value.replace("category-", "");
+                      const categoryFee = CATEGORY_FEES.find(c => c.value === category);
+                      setNewFee({
+                        ...newFee,
+                        assign_to_all: false,
+                        assign_category: category,
+                        student_id: "",
+                        amount: categoryFee?.amount.toString() || "",
+                        description: `${categoryFee?.label} Fee`
+                      });
                     } else {
-                      setNewFee({ ...newFee, assign_to_all: false, student_id: value });
+                      setNewFee({ ...newFee, assign_to_all: false, assign_category: "", student_id: value });
                     }
                   }}
                   required
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Select student or everyone" />
+                    <SelectValue placeholder="Select student, category, or everyone" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">
                       <span className="font-semibold">Everyone (All Students)</span>
+                    </SelectItem>
+                    <SelectItem value="__cat_separator__" disabled className="text-xs text-muted-foreground">
+                      ── By Hostel Category ──
+                    </SelectItem>
+                    {CATEGORY_FEES.map((cat) => (
+                      <SelectItem key={cat.value} value={`category-${cat.value}`}>
+                        <span className="font-medium">{cat.label}</span>
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__student_separator__" disabled className="text-xs text-muted-foreground">
+                      ── Individual Students ──
                     </SelectItem>
                     {students.map((student) => (
                       <SelectItem key={student.id} value={student.id}>
@@ -532,6 +841,17 @@ const Fees = () => {
           </DialogContent>
         </Dialog>
 
+        {/* Hidden Receipt Component for Printing */}
+        <div className="hidden">
+          {receiptData && (
+            <FeeReceipt
+              ref={receiptRef}
+              feeData={receiptData}
+            />
+          )}
+        </div>
+
+
         {/* Delete Confirmation Dialog */}
         <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
           <AlertDialogContent>
@@ -551,6 +871,49 @@ const Fees = () => {
                 className="bg-destructive hover:bg-destructive/90"
               >
                 Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* Payment Confirmation Dialog */}
+        <AlertDialog open={confirmDialogOpen} onOpenChange={setConfirmDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {actionType === 'pay' ? "Confirm Payment" : "Undo Payment"}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {actionType === 'pay' ? (
+                  <>
+                    Are you sure you want to mark this fee as <strong>PAID</strong>?
+                    <br /><br />
+                    Student: <strong>{feeToAction?.students.full_name}</strong> ({feeToAction?.students.reg_no})
+                    <br />
+                    Amount: <strong>₹{feeToAction?.amount}</strong>
+                    <br />
+                    Description: {feeToAction?.description}
+                  </>
+                ) : (
+                  <>
+                    Are you sure you want to <strong>UNDO</strong> this payment?
+                    <br />
+                    The status will be reverted to <strong>PENDING</strong>.
+                    <br /><br />
+                    Student: <strong>{feeToAction?.students.full_name}</strong>
+                    <br />
+                    Amount: <strong>₹{feeToAction?.amount}</strong>
+                  </>
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel onClick={() => setConfirmDialogOpen(false)}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={confirmAction}
+                className={actionType === 'pay' ? "bg-success hover:bg-success/90" : "bg-orange-500 hover:bg-orange-600"}
+              >
+                {actionType === 'pay' ? "Confirm Payment" : "Undo Payment"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

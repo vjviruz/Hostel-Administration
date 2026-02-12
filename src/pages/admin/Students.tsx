@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { Users, Search, Plus, Edit, Home } from "lucide-react";
+import { Users, Search, Plus, Edit, Home, UserMinus, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
 interface Student {
@@ -257,12 +257,55 @@ const Students = () => {
 
       if (error) throw error;
 
+      // Send email notification
+      const hostel = hostels.find(h => h.id === (selectedHostelId || selectedStudent.hostel_id));
+      if (selectedStudent.email && hostel && room) {
+        try {
+          const { error: emailError } = await supabase.functions.invoke("send-hostel-notification", {
+            body: {
+              type: "room_change",
+              to: selectedStudent.email,
+              studentName: selectedStudent.full_name,
+              hostelName: hostel.name,
+              roomNumber: room.room_number,
+              floor: room.floor
+            }
+          });
+          if (emailError) console.error("Email notification failed:", emailError);
+        } catch (mailErr) {
+          console.error("Failed to call email function:", mailErr);
+        }
+      }
+
       toast.success("Room assigned successfully");
       setAssignRoomDialogOpen(false);
       fetchStudents();
       fetchRooms();
     } catch (error: any) {
       toast.error(error.message || "Error assigning room");
+    }
+  };
+
+  const handleUnassignRoom = async (student: Student) => {
+    if (!confirm(`Are you sure you want to unassign ${student.full_name} from Room ${student.rooms?.room_number}?`)) {
+      return;
+    }
+
+    try {
+      const { error } = await supabase
+        .from("students")
+        .update({
+          room_id: null
+        })
+        .eq("id", student.id);
+
+      if (error) throw error;
+
+      toast.success(`${student.full_name} has been unassigned from the room`);
+      fetchStudents();
+      fetchRooms();
+    } catch (error: any) {
+      toast.error(error.message || "Error unassigning room");
     }
   };
 
@@ -288,58 +331,58 @@ const Students = () => {
 
   return (
     <Layout>
-      <div className="container mx-auto px-4 py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold mb-2 flex items-center gap-2">
-            <Users className="w-8 h-8 text-primary" />
-            Student Management
+      <div className="container mx-auto px-3 sm:px-4 md:px-6 lg:px-8 py-4 sm:py-6 md:py-8">
+        <div className="mb-6 md:mb-8">
+          <h1 className="text-2xl sm:text-3xl font-bold mb-2 flex items-center gap-2">
+            <Users className="w-6 h-6 sm:w-8 sm:h-8 text-primary flex-shrink-0" />
+            <span className="truncate">Student Management</span>
           </h1>
-          <p className="text-muted-foreground">View and manage student records</p>
+          <p className="text-sm sm:text-base text-muted-foreground">View and manage student records</p>
         </div>
 
         {/* Search Bar */}
-        <Card className="mb-6 shadow-card">
-          <CardContent className="pt-6">
+        <Card className="mb-4 sm:mb-6 shadow-card">
+          <CardContent className="pt-4 sm:pt-6">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-5 h-5" />
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4 sm:w-5 sm:h-5" />
               <Input
-                placeholder="Search by name, registration number, or department..."
+                placeholder="Search students..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10"
+                className="pl-9 sm:pl-10 text-sm sm:text-base"
               />
             </div>
           </CardContent>
         </Card>
 
         {/* Stats */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 mb-4 sm:mb-6">
           <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Total Students</CardTitle>
+            <CardHeader className="pb-2 sm:pb-3">
+              <CardTitle className="text-xs sm:text-sm font-medium">Total Students</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-primary">{students.length}</div>
+              <div className="text-xl sm:text-2xl font-bold text-primary">{students.length}</div>
             </CardContent>
           </Card>
 
           <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">With Rooms</CardTitle>
+            <CardHeader className="pb-2 sm:pb-3">
+              <CardTitle className="text-xs sm:text-sm font-medium">With Rooms</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-secondary">
+              <div className="text-xl sm:text-2xl font-bold text-secondary">
                 {students.filter(s => s.room_id).length}
               </div>
             </CardContent>
           </Card>
 
           <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium">Without Rooms</CardTitle>
+            <CardHeader className="pb-2 sm:pb-3">
+              <CardTitle className="text-xs sm:text-sm font-medium">Without Rooms</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-warning">
+              <div className="text-xl sm:text-2xl font-bold text-warning">
                 {students.filter(s => !s.room_id).length}
               </div>
             </CardContent>
@@ -362,41 +405,71 @@ const Students = () => {
                 filteredStudents.map((student) => (
                   <div
                     key={student.id}
-                    className="border rounded-lg p-4 hover:shadow-md transition-all"
+                    className="border rounded-lg p-3 sm:p-4 hover:shadow-md transition-all"
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-3 mb-2">
-                          <h3 className="font-semibold text-lg">{student.full_name}</h3>
-                          <Badge variant="outline">{student.reg_no}</Badge>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 mb-2">
+                          <h3 className="font-semibold text-base sm:text-lg break-words">{student.full_name}</h3>
+                          <Badge variant="outline" className="text-xs">{student.reg_no}</Badge>
                           {student.room_id && student.rooms && (
-                            <Badge className="bg-gradient-secondary">
-                              <Home className="w-3 h-3 mr-1" />
+                            <Badge className="bg-gradient-secondary text-xs">
+                              <Home className="w-3 h-3 mr-1 flex-shrink-0" />
                               Room {student.rooms.room_number}
                             </Badge>
                           )}
                         </div>
-                        <div className="text-sm text-muted-foreground space-y-1">
-                          <p>📧 {student.email}</p>
+                        <div className="text-xs sm:text-sm text-muted-foreground space-y-1">
+                          <p className="truncate">📧 {student.email}</p>
                           <p>📱 {student.phone}</p>
-                          <p>🏛️ {student.department}</p>
+                          <p className="truncate">🏛️ {student.department}</p>
                           {student.hostels && (
-                            <p>🏨 {(student as any).hostels.name}</p>
+                            <p className="truncate">🏨 {(student as any).hostels.name}</p>
                           )}
                         </div>
                       </div>
-                      <Button
-                        onClick={() => {
-                          setSelectedStudent(student);
-                          setSelectedRoomId(student.room_id || "");
-                          setSelectedHostelId(student.hostel_id || "");
-                          setAssignRoomDialogOpen(true);
-                        }}
-                        variant="outline"
-                      >
-                        <Home className="w-4 h-4 mr-2" />
-                        Assign
-                      </Button>
+                      <div className="flex gap-2 w-full sm:w-auto">
+                        <Button
+                          onClick={() => {
+                            setSelectedStudent(student);
+                            setSelectedRoomId(student.room_id || "");
+                            setSelectedHostelId(student.hostel_id || "");
+                            if (student.hostel_id) {
+                              fetchRoomsForHostel(student.hostel_id);
+                            }
+                            setAssignRoomDialogOpen(true);
+                          }}
+                          variant="outline"
+                          size="sm"
+                          className="flex-1 sm:flex-initial touch-manipulation min-h-[44px]"
+                        >
+                          {student.room_id ? (
+                            <>
+                              <RefreshCw className="w-4 h-4 mr-1 flex-shrink-0" />
+                              <span className="hidden sm:inline">Change</span>
+                              <span className="sm:hidden">Change</span>
+                            </>
+                          ) : (
+                            <>
+                              <Home className="w-4 h-4 mr-1 flex-shrink-0" />
+                              <span className="hidden sm:inline">Assign</span>
+                              <span className="sm:hidden">Assign</span>
+                            </>
+                          )}
+                        </Button>
+                        {student.room_id && (
+                          <Button
+                            onClick={() => handleUnassignRoom(student)}
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 sm:flex-initial text-red-600 hover:text-red-700 hover:bg-red-50 touch-manipulation min-h-[44px]"
+                          >
+                            <UserMinus className="w-4 h-4 mr-1 flex-shrink-0" />
+                            <span className="hidden sm:inline">Unassign</span>
+                            <span className="sm:hidden">Remove</span>
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))
@@ -407,7 +480,7 @@ const Students = () => {
 
         {/* Assign Room Dialog */}
         <Dialog open={assignRoomDialogOpen} onOpenChange={setAssignRoomDialogOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] sm:max-w-[425px]">
             <DialogHeader>
               <DialogTitle>Assign Student</DialogTitle>
               <DialogDescription>
@@ -449,11 +522,18 @@ const Students = () => {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setAssignRoomDialogOpen(false)}>
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setAssignRoomDialogOpen(false)}
+                  className="w-full sm:w-auto"
+                >
                   Cancel
                 </Button>
-                <Button onClick={handleAssignRoom}>
+                <Button
+                  onClick={handleAssignRoom}
+                  className="w-full sm:w-auto"
+                >
                   Assign
                 </Button>
               </div>

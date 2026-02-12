@@ -10,14 +10,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Download } from "lucide-react";
+import { AttendanceAnalytics } from "./AttendanceAnalytics";
 import * as XLSX from "xlsx";
 
 const Attendance = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [rooms, setRooms] = useState<any[]>([]);
   const [selectedRoom, setSelectedRoom] = useState<string>("");
+  const [selectedFloor, setSelectedFloor] = useState<string>("");
+  const [availableFloors, setAvailableFloors] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [attendance, setAttendance] = useState<Record<string, string>>({});
@@ -35,7 +39,7 @@ const Attendance = () => {
 
   const checkAuth = async () => {
     const { data: { session } } = await supabase.auth.getSession();
-    
+
     if (!session) {
       navigate("/auth");
       return;
@@ -47,19 +51,54 @@ const Attendance = () => {
       .eq("user_id", session.user.id)
       .single();
 
+
+
     if (!roleData || (roleData.role !== "admin" && roleData.role !== "warden")) {
       navigate("/dashboard");
+      return;
     }
+
+    setUserRole(roleData.role);
   };
 
   const fetchRooms = async () => {
     try {
-      const { data, error } = await supabase
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+
+      // Check if warden and get their hostel_id
+      const { data: roleData } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", session.user.id)
+        .single();
+
+      let query = supabase
         .from("rooms")
-        .select("*")
+        .select("*, hostels(name)")
         .order("room_number");
 
+      // If warden, filter by their assigned hostel
+      if (roleData?.role === "warden") {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("hostel_id")
+          .eq("id", session.user.id)
+          .single();
+
+        if (profile?.hostel_id) {
+          query = query.eq("hostel_id", profile.hostel_id);
+        }
+      }
+
+      const { data, error } = await query;
+
       if (error) throw error;
+
+      // Extract unique floors
+      const floors = Array.from(new Set((data || []).map((r: any) => r.floor))).filter(Boolean).sort();
+      setAvailableFloors(floors);
+
       setRooms(data || []);
     } catch (error) {
       console.error("Error fetching rooms:", error);
@@ -109,9 +148,9 @@ const Attendance = () => {
       .eq("role", "student");
 
     const totalStudents = studentRoles?.length || 0;
-    
+
     const present = Object.values(attendance).filter(status => status === "present").length;
-    
+
     return totalStudents > 0
       ? Math.round((present / totalStudents) * 100)
       : 0;
@@ -147,11 +186,16 @@ const Attendance = () => {
         marked_by: user.id,
       }));
 
-      const { error } = await supabase.from("attendance").insert(records);
+      const { error } = await supabase
+        .from("attendance")
+        .upsert(records, { onConflict: "student_id, date" });
 
       if (error) throw error;
 
-      const percentage = await calculateAttendancePercentage();
+      // Calculate room percentage
+      const roomTotal = students.length;
+      const roomPresent = Object.values(attendance).filter(status => status === "present").length;
+      const percentage = roomTotal > 0 ? Math.round((roomPresent / roomTotal) * 100) : 0;
 
       toast({
         title: "Success",
@@ -293,109 +337,144 @@ const Attendance = () => {
   return (
     <Layout>
       <div className="container mx-auto px-4 py-8">
-        <h1 className="text-3xl font-bold mb-8">Attendance Management</h1>
+        {userRole === 'admin' ? (
+          <AttendanceAnalytics />
+        ) : (
+          <>
+            <h1 className="text-3xl font-bold mb-8">Attendance Management</h1>
 
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle>Mark Attendance</CardTitle>
-                <CardDescription>Mark daily attendance room by room</CardDescription>
-              </div>
-              {selectedRoom && students.length > 0 && (
-                <Button
-                  onClick={handleExportToExcel}
-                  variant="outline"
-                  className="gap-2"
-                >
-                  <Download className="w-4 h-4" />
-                  Export to Excel
-                </Button>
-              )}
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-4">
-              <div>
-                <Label htmlFor="date">Date</Label>
-                <Input
-                  id="date"
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="room">Select Room</Label>
-                <Select value={selectedRoom} onValueChange={setSelectedRoom}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select a room" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {rooms.map((room) => (
-                      <SelectItem key={room.id} value={room.id}>
-                        Room {room.room_number} - Floor {room.floor} ({room.occupied_count}/{room.capacity})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {!selectedRoom ? (
-                <p className="text-muted-foreground text-center py-8">
-                  Please select a room to mark attendance
-                </p>
-              ) : students.length === 0 ? (
-                <p className="text-muted-foreground text-center py-8">
-                  No students assigned to this room
-                </p>
-              ) : (
-                <div className="border rounded-lg divide-y max-h-96 overflow-y-auto">
-                  {students.map((student) => (
-                    <div key={student.id} className="p-4 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium">{student.full_name}</p>
-                        <p className="text-sm text-muted-foreground">{student.reg_no}</p>
-                      </div>
-                      <div className="flex gap-2">
-                        <Button
-                          size="sm"
-                          variant={attendance[student.id] === "present" ? "default" : "outline"}
-                          onClick={() => toggleAttendance(student.id, "present")}
-                        >
-                          Present
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={attendance[student.id] === "absent" ? "destructive" : "outline"}
-                          onClick={() => toggleAttendance(student.id, "absent")}
-                        >
-                          Absent
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={attendance[student.id] === "leave" ? "secondary" : "outline"}
-                          onClick={() => toggleAttendance(student.id, "leave")}
-                        >
-                          Leave
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle>Mark Attendance</CardTitle>
+                    <CardDescription>Mark daily attendance room by room</CardDescription>
+                  </div>
+                  {selectedRoom && students.length > 0 && (
+                    <Button
+                      onClick={handleExportToExcel}
+                      variant="outline"
+                      className="gap-2"
+                    >
+                      <Download className="w-4 h-4" />
+                      Export to Excel
+                    </Button>
+                  )}
                 </div>
-              )}
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  <div>
+                    <Label htmlFor="date">Date</Label>
+                    <Input
+                      id="date"
+                      type="date"
+                      value={selectedDate}
+                      onChange={(e) => setSelectedDate(e.target.value)}
+                    />
+                  </div>
 
-              <Button 
-                onClick={handleSave} 
-                disabled={loading || !selectedRoom || students.length === 0} 
-                className="w-full"
-              >
-                {loading ? "Saving..." : "Save Attendance"}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+                  {/* Floor Selection */}
+                  <div className="space-y-2">
+                    <Label>Select Floor</Label>
+                    <Select
+                      value={selectedFloor}
+                      onValueChange={(value) => {
+                        setSelectedFloor(value);
+                        setSelectedRoom(""); // Reset room when floor changes
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select a floor" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {availableFloors.map((floor) => (
+                          <SelectItem key={floor} value={String(floor)}>
+                            {floor === '0' ? 'Ground Floor' : `Floor ${floor}`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Select Room</Label>
+                    <Select
+                      value={selectedRoom}
+                      onValueChange={setSelectedRoom}
+                      disabled={!selectedFloor}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder={selectedFloor ? "Select a room" : "Select a floor first"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {rooms
+                          .filter(room => String(room.floor) === String(selectedFloor))
+                          .map((room) => (
+                            <SelectItem key={room.id} value={room.id}>
+                              Room {room.room_number} {room.type ? `(${room.type})` : ""}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {!selectedRoom ? (
+                    <p className="text-muted-foreground text-center py-8">
+                      Please select a room to mark attendance
+                    </p>
+                  ) : students.length === 0 ? (
+                    <p className="text-muted-foreground text-center py-8">
+                      No students assigned to this room
+                    </p>
+                  ) : (
+                    <div className="border rounded-lg divide-y max-h-96 overflow-y-auto">
+                      {students.map((student) => (
+                        <div key={student.id} className="p-4 flex items-center justify-between">
+                          <div>
+                            <p className="font-medium">{student.full_name}</p>
+                            <p className="text-sm text-muted-foreground">{student.reg_no}</p>
+                          </div>
+                          <div className="flex gap-2">
+                            <Button
+                              size="sm"
+                              variant={attendance[student.id] === "present" ? "default" : "outline"}
+                              onClick={() => toggleAttendance(student.id, "present")}
+                            >
+                              Present
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={attendance[student.id] === "absent" ? "destructive" : "outline"}
+                              onClick={() => toggleAttendance(student.id, "absent")}
+                            >
+                              Absent
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={attendance[student.id] === "leave" ? "secondary" : "outline"}
+                              onClick={() => toggleAttendance(student.id, "leave")}
+                            >
+                              Leave
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <Button
+                    onClick={handleSave}
+                    disabled={loading || !selectedRoom || students.length === 0}
+                    className="w-full"
+                  >
+                    {loading ? "Saving..." : "Save Attendance"}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </>
+        )}
       </div>
     </Layout>
   );
